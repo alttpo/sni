@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -46,9 +45,9 @@ type rwRequest struct {
 	command string
 	address uint32
 
-	Read  readOperation
-	Write writeOperation
-	R     chan<- error
+	Read   readOperation
+	Write  writeOperation
+	result chan error
 }
 
 type RAClient struct {
@@ -59,15 +58,15 @@ type RAClient struct {
 
 	readWriteTimeout time.Duration
 
-	expectationLock  sync.Mutex
 	outgoing         chan *rwRequest
 	expectedIncoming chan *rwRequest
 
 	version string
 	useRCR  bool
 
-	closeLock sync.Mutex
-	closed    bool
+	closeLock  sync.Mutex
+	closeCause error
+	done       chan struct{}
 }
 
 func (c *RAClient) FatalError(cause error) devices.DeviceError {
@@ -78,20 +77,13 @@ func (c *RAClient) NonFatalError(cause error) devices.DeviceError {
 	return devices.DeviceNonFatal(fmt.Sprintf("retroarch: %v", cause), cause)
 }
 
-// isCloseWorthy returns true if the error should close the connection
-func isCloseWorthy(err error) bool {
-	if errors.Is(err, net.ErrClosed) {
-		return false
-	}
-	return devices.IsFatal(err)
-}
-
 func NewRAClient(addr *net.UDPAddr, name string, timeout time.Duration) *RAClient {
 	c := &RAClient{
 		addr:             addr,
 		readWriteTimeout: timeout,
 		outgoing:         make(chan *rwRequest, 8),
 		expectedIncoming: make(chan *rwRequest, 8),
+		done:             make(chan struct{}),
 	}
 	udpclient.MakeUDPClient(name, &c.UDPClient)
 
@@ -103,18 +95,21 @@ func NewRAClient(addr *net.UDPAddr, name string, timeout time.Duration) *RAClien
 
 func (c *RAClient) IsClosed() bool { return c.UDPClient.IsClosed() }
 
-func (c *RAClient) Close() (err error) {
+func (c *RAClient) Close() error { return c.closeWithCause(net.ErrClosed) }
+
+func (c *RAClient) closeWithCause(cause error) error {
 	c.closeLock.Lock()
 	defer c.closeLock.Unlock()
 
-	if !c.closed {
-		err = c.UDPClient.Close()
-		close(c.outgoing)
-		close(c.expectedIncoming)
-		c.closed = true
+	select {
+	case <-c.done:
+		return nil
+	default:
+		err := c.UDPClient.Close()
+		c.closeCause = cause
+		close(c.done)
+		return err
 	}
-
-	return
 }
 
 func (c *RAClient) Connect(addr *net.UDPAddr) (err error) {
@@ -338,6 +333,13 @@ func (d *RAClient) FetchFields(ctx context.Context, fields ...sni.Field) (values
 // RA 1.9.0 allows a maximum read size of 2723 bytes so we cut that off at 2048 to make division easier
 const maxReadSize = 2048
 
+// RetroArch reserves one byte of its 2048-byte UDP receive buffer for NUL.
+const maxCommandSize = 2048 - 1
+
+// Budget for the longest command, an eight-digit uint32 address, and a newline.
+// Each payload byte takes three characters (" ff").
+const maxWriteSize = (maxCommandSize - len("WRITE_CORE_MEMORY ffffffff\n")) / 3
+
 func (c *RAClient) readCommand() string {
 	c.stateLock.Lock()
 	defer c.stateLock.Unlock()
@@ -432,8 +434,7 @@ func (c *RAClient) MultiReadMemory(ctx context.Context, reads ...devices.MemoryR
 						AddressSpace:  rsp.DeviceAddress.AddressSpace,
 						MemoryMapping: rsp.DeviceAddress.MemoryMapping,
 					},
-					RequestSize:  maxReadSize,
-					ResponseData: rsp.Data,
+					RequestSize: maxReadSize,
 				},
 			})
 			offs += maxReadSize
@@ -457,36 +458,28 @@ func (c *RAClient) MultiReadMemory(ctx context.Context, reads ...devices.MemoryR
 						AddressSpace:  rsp.DeviceAddress.AddressSpace,
 						MemoryMapping: rsp.DeviceAddress.MemoryMapping,
 					},
-					RequestSize:  size,
-					ResponseData: rsp.Data,
+					RequestSize: size,
 				},
 			})
 		}
 	}
 
-	// make a channel to receive response errors:
-	responses := make(chan error, len(outgoing))
-	defer close(responses)
+	c.Lock()
+	defer c.Unlock()
 
-	// fire off all commands:
-	for _, rwreq := range outgoing {
-		rwreq.R = responses
-		c.outgoing <- rwreq
+	if err = c.enqueueRequests(ctx, outgoing); err != nil {
+		return
 	}
 
-	// await all responses:
+	// Await results in request order.
 	err = nil
 	for _, rwreq := range outgoing {
-		err = <-responses
+		err = c.requestResult(rwreq)
 		if err != nil {
 			if derr, ok := err.(*readResponseError); ok {
 				log.Printf("retroarch: read %#v returned error '%s'; filling response with $00\n", derr.Address, derr.Response)
 				// fill response with 00 bytes:
-				rwreq.Read.ResponseData = rwreq.Read.ResponseData[0:rwreq.Read.RequestSize]
-				d := rwreq.Read.ResponseData
-				for i := range d {
-					d[i] = 0
-				}
+				rwreq.Read.ResponseData = make([]byte, rwreq.Read.RequestSize)
 				err = nil
 			}
 			if err != nil {
@@ -529,7 +522,8 @@ func (c *RAClient) MultiWriteMemory(ctx context.Context, writes ...devices.Memor
 			return nil, err
 		}
 
-		data := write.Data
+		// An outgoing worker may still be formatting a command when the batch fails.
+		data := bytes.Clone(write.Data)
 		size := len(data)
 		if size <= 0 {
 			continue
@@ -537,8 +531,8 @@ func (c *RAClient) MultiWriteMemory(ctx context.Context, writes ...devices.Memor
 		rsp := &mrsp[j]
 
 		offs := uint32(0)
-		for size > maxReadSize {
-			// maxReadSize chunk:
+		for size > maxWriteSize {
+			// maxWriteSize chunk:
 			outgoing = append(outgoing, &rwRequest{
 				index:    j,
 				deadline: deadline,
@@ -554,14 +548,14 @@ func (c *RAClient) MultiWriteMemory(ctx context.Context, writes ...devices.Memor
 						AddressSpace:  rsp.DeviceAddress.AddressSpace,
 						MemoryMapping: rsp.DeviceAddress.MemoryMapping,
 					},
-					RequestData:  data[:maxReadSize],
-					ResponseSize: maxReadSize,
+					RequestData:  data[:maxWriteSize],
+					ResponseSize: maxWriteSize,
 				},
 			})
 
-			offs += maxReadSize
-			size -= maxReadSize
-			data = data[maxReadSize:]
+			offs += uint32(maxWriteSize)
+			size -= maxWriteSize
+			data = data[maxWriteSize:]
 		}
 
 		// remainder:
@@ -588,20 +582,17 @@ func (c *RAClient) MultiWriteMemory(ctx context.Context, writes ...devices.Memor
 		}
 	}
 
-	// make a channel to receive response errors:
-	responses := make(chan error, len(outgoing))
-	defer close(responses)
+	c.Lock()
+	defer c.Unlock()
 
-	// fire off all commands:
-	for _, rwreq := range outgoing {
-		rwreq.R = responses
-		c.outgoing <- rwreq
+	if err = c.enqueueRequests(ctx, outgoing); err != nil {
+		return
 	}
 
-	// await all responses:
+	// Await results in request order.
 	err = nil
 	for _, rwreq := range outgoing {
-		err = <-responses
+		err = c.requestResult(rwreq)
 		if err != nil {
 			return
 		}
@@ -612,14 +603,51 @@ func (c *RAClient) MultiWriteMemory(ctx context.Context, writes ...devices.Memor
 	return
 }
 
+func (c *RAClient) enqueueRequests(ctx context.Context, requests []*rwRequest) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for i, req := range requests {
+		req.result = make(chan error, 1)
+		select {
+		case c.outgoing <- req:
+		case <-c.done:
+			return c.closeCause
+		case <-ctx.Done():
+			if i > 0 {
+				_ = c.Close()
+			}
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func (c *RAClient) requestResult(req *rwRequest) error {
+	select {
+	case err := <-req.result:
+		return err
+	case <-c.done:
+		// An earlier request may have completed before the batch failed.
+		select {
+		case err := <-req.result:
+			return err
+		default:
+			return c.closeCause
+		}
+	}
+}
+
 func (c *RAClient) handleOutgoing() {
 	defer util.Recover()
 
-	c.stateLock.Lock()
-	useRCR := c.useRCR
-	c.stateLock.Unlock()
-
-	for rwreq := range c.outgoing {
+	for {
+		var rwreq *rwRequest
+		select {
+		case <-c.done:
+			return
+		case rwreq = <-c.outgoing:
+		}
 		var sb strings.Builder
 
 		// build the proper command to send:
@@ -643,56 +671,57 @@ func (c *RAClient) handleOutgoing() {
 			_, _ = fmt.Fprintf(&sb, "%s %06x %d\n", rwreq.command, rwreq.address, rwreq.Read.RequestSize)
 		}
 
-		// lock around sending the command and sending the expectation to read its response:
-		c.expectationLock.Lock()
-		{
-			reqStr := sb.String()
-
-			if config.VerboseLogging {
-				log.Printf("retroarch: > %s", reqStr)
-			}
-
-			err := c.WriteWithDeadline([]byte(reqStr), rwreq.deadline)
-			if err != nil {
-				c.expectationLock.Unlock()
-				rwreq.R <- err
-				if isCloseWorthy(err) {
-					_ = c.Close()
-				}
-				return
-			}
-
-			if useRCR && rwreq.isWrite {
-				// fake a response since we don't get any from WRITE_CORE_RAM:
-				rwreq.R <- nil
-			} else {
-				// we're now expecting an incoming response:
-				c.expectedIncoming <- rwreq
-			}
+		reqStr := sb.String()
+		if config.VerboseLogging {
+			log.Printf("retroarch: > %s", reqStr)
 		}
-		c.expectationLock.Unlock()
+		if err := c.WriteWithDeadline([]byte(reqStr), rwreq.deadline); err != nil {
+			_ = c.closeWithCause(err)
+			return
+		}
+
+		if rwreq.command == "WRITE_CORE_RAM" {
+			// Legacy writes do not send a reply.
+			rwreq.result <- nil
+			continue
+		}
+
+		select {
+		case c.expectedIncoming <- rwreq:
+		case <-c.done:
+			return
+		}
 	}
 }
 
 func (c *RAClient) handleIncoming() {
 	defer util.Recover()
 
-	for rwreq := range c.expectedIncoming {
-		rsp, err := c.ReadWithDeadline(rwreq.deadline)
-		if err != nil {
-			rwreq.R <- err
-			if isCloseWorthy(err) {
-				_ = c.Close()
-			}
-			break
+	for {
+		var rwreq *rwRequest
+		select {
+		case <-c.done:
+			return
+		case rwreq = <-c.expectedIncoming:
 		}
 
+		rsp, err := c.ReadWithDeadline(rwreq.deadline)
+		if err != nil {
+			_ = c.closeWithCause(err)
+			return
+		}
 		if config.VerboseLogging {
 			log.Printf("retroarch: < %s", rsp)
 		}
 
 		err = c.parseCommandResponse(rsp, rwreq)
-		rwreq.R <- err
+		if _, readError := err.(*readResponseError); err != nil && (rwreq.isWrite || !readError) {
+			// UDP replies have no request ID. Discard the socket and any
+			// queued replies when we can no longer trust their alignment.
+			_ = c.closeWithCause(err)
+			return
+		}
+		rwreq.result <- err
 	}
 }
 
@@ -790,7 +819,7 @@ func (c *RAClient) parseCommandResponse(rsp []byte, rwreq *rwRequest) (err error
 			data = append(data, v)
 		}
 
-		rwreq.Read.ResponseData = append(rwreq.Read.ResponseData, data...)
+		rwreq.Read.ResponseData = data
 
 		err = nil
 		return

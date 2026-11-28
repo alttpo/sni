@@ -21,7 +21,8 @@ type UDPClient struct {
 	isConnected bool
 	isClosed    bool
 
-	seqLock sync.Mutex
+	stateLock sync.Mutex
+	seqLock   sync.Mutex
 }
 
 func NewUDPClient(name string) *UDPClient {
@@ -35,7 +36,17 @@ func MakeUDPClient(name string, c *UDPClient) *UDPClient {
 	return c
 }
 
-func (c *UDPClient) IsClosed() bool { return c.isClosed }
+func (c *UDPClient) IsClosed() bool {
+	c.stateLock.Lock()
+	defer c.stateLock.Unlock()
+	return c.isClosed
+}
+
+func (c *UDPClient) connection() *net.UDPConn {
+	c.stateLock.Lock()
+	defer c.stateLock.Unlock()
+	return c.c
+}
 
 func (c *UDPClient) MuteLog(muted bool) {
 	c.muteLog = muted
@@ -44,16 +55,17 @@ func (c *UDPClient) MuteLog(muted bool) {
 func (c *UDPClient) Address() *net.UDPAddr { return c.addr }
 
 func (c *UDPClient) WriteWithDeadline(m []byte, deadline time.Time) (err error) {
-	if c.isClosed {
+	conn := c.connection()
+	if conn == nil {
 		return net.ErrClosed
 	}
 
-	err = c.c.SetWriteDeadline(deadline)
+	err = conn.SetWriteDeadline(deadline)
 	if err != nil {
 		return
 	}
 
-	_, err = c.c.Write(m)
+	_, err = conn.Write(m)
 	if err != nil {
 		if isTimeoutError(err) {
 			_ = c.Close()
@@ -67,19 +79,20 @@ func (c *UDPClient) WriteWithDeadline(m []byte, deadline time.Time) (err error) 
 }
 
 func (c *UDPClient) ReadWithDeadline(deadline time.Time) (b []byte, err error) {
-	if c.isClosed {
+	conn := c.connection()
+	if conn == nil {
 		return nil, net.ErrClosed
 	}
 
 	// wait for a packet from UDP socket:
-	err = c.c.SetReadDeadline(deadline)
+	err = conn.SetReadDeadline(deadline)
 	if err != nil {
 		return
 	}
 
 	var n int
 	b = make([]byte, 65536)
-	n, _, err = c.c.ReadFromUDP(b)
+	n, _, err = conn.ReadFromUDP(b)
 	if err != nil {
 		b = nil
 		if isTimeoutError(err) {
@@ -96,10 +109,6 @@ func (c *UDPClient) ReadWithDeadline(deadline time.Time) (b []byte, err error) {
 }
 
 func (c *UDPClient) WriteThenRead(m []byte, deadline time.Time) (rsp []byte, err error) {
-	if c.isClosed {
-		return nil, net.ErrClosed
-	}
-
 	// hold a lock so we're guaranteed write->read consistency:
 	c.seqLock.Lock()
 	defer c.seqLock.Unlock()
@@ -124,10 +133,26 @@ func (c *UDPClient) Unlock() {
 	c.seqLock.Unlock()
 }
 
-func (c *UDPClient) SetReadDeadline(t time.Time) error  { return c.c.SetReadDeadline(t) }
-func (c *UDPClient) SetWriteDeadline(t time.Time) error { return c.c.SetWriteDeadline(t) }
+func (c *UDPClient) SetReadDeadline(t time.Time) error {
+	conn := c.connection()
+	if conn == nil {
+		return net.ErrClosed
+	}
+	return conn.SetReadDeadline(t)
+}
+func (c *UDPClient) SetWriteDeadline(t time.Time) error {
+	conn := c.connection()
+	if conn == nil {
+		return net.ErrClosed
+	}
+	return conn.SetWriteDeadline(t)
+}
 
-func (c *UDPClient) IsConnected() bool { return c.isConnected }
+func (c *UDPClient) IsConnected() bool {
+	c.stateLock.Lock()
+	defer c.stateLock.Unlock()
+	return c.isConnected
+}
 
 func (c *UDPClient) log(fmt string, args ...interface{}) {
 	if c.muteLog {
@@ -137,17 +162,19 @@ func (c *UDPClient) log(fmt string, args ...interface{}) {
 }
 
 func (c *UDPClient) LocalAddr() *net.UDPAddr {
-	if c.c == nil {
+	conn := c.connection()
+	if conn == nil {
 		return nil
 	}
-	return c.c.LocalAddr().(*net.UDPAddr)
+	return conn.LocalAddr().(*net.UDPAddr)
 }
 
 func (c *UDPClient) RemoteAddr() *net.UDPAddr {
-	if c.c == nil {
+	conn := c.connection()
+	if conn == nil {
 		return nil
 	}
-	return c.c.RemoteAddr().(*net.UDPAddr)
+	return conn.RemoteAddr().(*net.UDPAddr)
 }
 
 func (c *UDPClient) SetLocalAddr(addr *net.UDPAddr) {
@@ -156,6 +183,9 @@ func (c *UDPClient) SetLocalAddr(addr *net.UDPAddr) {
 
 func (c *UDPClient) Connect(addr *net.UDPAddr) (err error) {
 	c.log("%s: connect to server '%s'\n", c.name, addr)
+
+	c.stateLock.Lock()
+	defer c.stateLock.Unlock()
 
 	if c.isConnected {
 		return fmt.Errorf("%s: already connected", c.name)
@@ -177,7 +207,7 @@ func (c *UDPClient) Connect(addr *net.UDPAddr) (err error) {
 func (c *UDPClient) Disconnect() {
 	c.log("%s: disconnect from server '%s'\n", c.name, c.addr)
 
-	if !c.isConnected {
+	if !c.IsConnected() {
 		return
 	}
 
@@ -191,6 +221,9 @@ func (c *UDPClient) Disconnect() {
 }
 
 func (c *UDPClient) Close() (err error) {
+	c.stateLock.Lock()
+	defer c.stateLock.Unlock()
+
 	if !c.isConnected {
 		return
 	}
