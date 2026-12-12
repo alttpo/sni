@@ -1,0 +1,134 @@
+syntax = "proto3";
+
+// Go stubs are generated into this module. The C# client in EmoTracker
+// uses the same file. Keep the two copies identical.
+option go_package = "sni/protos/pc";
+option csharp_namespace = "EmoTracker.Providers.PC.Protocol";
+
+// PcMemory reads and writes a process on this computer. It is a separate
+// service from DeviceMemory, which still serves SNES devices and is not
+// used here.
+service PcMemory {
+  // Processes SNI can see. executable is a file name such as "Game.exe" or
+  // "Game". Empty returns every process with a name. windows_only keeps
+  // processes that have a visible top-level window.
+  rpc ListProcesses(ListProcessesRequest) returns (ListProcessesResponse);
+
+  // Module bases for one process. An empty module name in Read means the
+  // main module reported here.
+  rpc ListModules(ListModulesRequest) returns (ListModulesResponse);
+
+  // Read virtual memory. Each op is independent. A failed op does not
+  // fail the others. alive is false when the process is gone or cannot
+  // be opened for reading.
+  rpc Read(ReadRequest) returns (ReadResponse);
+
+  // Write virtual memory. Each op is independent. A failed op does not
+  // fail the others. alive is false when the process is gone or cannot
+  // be opened. The address rule is the same as Read. data is written at
+  // the final address. Empty data fails that op.
+  rpc Write(WriteRequest) returns (WriteResponse);
+
+  // Full path of the executable. Does not read the process's memory.
+  // The version resource is not returned; the caller can read that from
+  // the file.
+  rpc QueryImage(QueryImageRequest) returns (QueryImageResponse);
+}
+
+message ListProcessesRequest {
+  string executable = 1;
+  bool windows_only = 2;
+}
+
+message ProcessInfo {
+  uint32 pid = 1;
+  // File name only, as the operating system reports it, such as "Game.exe".
+  string executable = 2;
+  bool has_window = 3;
+  string window_title = 4;
+}
+
+message ListProcessesResponse {
+  repeated ProcessInfo processes = 1;
+}
+
+message ListModulesRequest {
+  uint32 pid = 1;
+}
+
+message ModuleInfo {
+  string name = 1;
+  uint64 base = 2;
+}
+
+message ListModulesResponse {
+  bool alive = 1;
+  bool is_64_bit = 2;
+  string main_module = 3;
+  repeated ModuleInfo modules = 4;
+}
+
+message ReadRequest {
+  uint32 pid = 1;
+  repeated ReadOp ops = 2;
+}
+
+// One range. The start address is module+offset, or offset alone when
+// absolute is set. pointer_offsets is a Cheat Engine chain: read a pointer
+// at the current address, add the offset, and repeat. The last offset is
+// added and not dereferenced. size is the number of bytes to read at the
+// final address.
+message ReadOp {
+  string module = 1;
+  uint64 offset = 2;
+  bool absolute = 3;
+  repeated uint64 pointer_offsets = 4;
+  uint32 size = 5;
+}
+
+message ReadHit {
+  bool ok = 1;
+  bytes data = 2;
+}
+
+message ReadResponse {
+  bool alive = 1;
+  bool is_64_bit = 2;
+  string main_module = 3;
+  repeated ReadHit hits = 4;
+}
+
+message WriteRequest {
+  uint32 pid = 1;
+  repeated WriteOp ops = 2;
+}
+
+// One range. The address rule matches ReadOp. data is the bytes written
+// at the final address, little-endian when the caller built an integer.
+message WriteOp {
+  string module = 1;
+  uint64 offset = 2;
+  bool absolute = 3;
+  repeated uint64 pointer_offsets = 4;
+  bytes data = 5;
+}
+
+message WriteHit {
+  bool ok = 1;
+}
+
+message WriteResponse {
+  bool alive = 1;
+  bool is_64_bit = 2;
+  string main_module = 3;
+  repeated WriteHit hits = 4;
+}
+
+message QueryImageRequest {
+  uint32 pid = 1;
+}
+
+message QueryImageResponse {
+  bool found = 1;
+  string file_path = 2;
+}

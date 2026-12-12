@@ -48,6 +48,22 @@ Currently supported SNES devices are:
 * Lua Bridge compatible emulators e.g. Snes9x-rr, BizHawk
 * RetroArch with bsnes-mercury emulator core
 
+## PC process memory
+
+SNI-PC adds a `PcMemory` gRPC service on the native gRPC port (8191 by default). It is not registered on the grpc-web port. `DeviceMemory`, device URIs, and the usb2snes server are unchanged. `PcMemory` lists processes, reads and writes virtual memory, follows a pointer chain (the last offset is added and not dereferenced), and returns an executable path.
+
+The service answers only clients that connected from this computer. Set `SNI_PC_DISABLE=1` to turn it off. The reader is implemented for Windows, Linux, and macOS. It does not turn off the operating system's process protections. A process whose executable path cannot be read is refused.
+
+A program can be read or written only when `pc-whitelist.txt` names it. That file is separate from `config.yaml` and lives in the SNI config directory: `%LOCALAPPDATA%\sni` on Windows, and `~/.sni` or `~/.config/sni` on Linux and macOS. SNI creates the file with commented examples the first time it is missing. A file name matches that program in any folder. `Ship` also matches `Ship.exe`. A full path matches one file. A line that ends with a slash matches every program in that folder. SNI reloads the file when it changes. Until a program is listed, it is invisible to the service.
+
+On Windows it uses `ReadProcessMemory` and `WriteProcessMemory`. It does not enable `SeDebugPrivilege`. A protected process fails to open. Anything under the Windows directory is refused, even when the whitelist names it. A Store game under `Program Files\WindowsApps` can be opened when the whitelist names it.
+
+On Linux it uses `process_vm_readv`, `process_vm_writev`, and `/proc`. It does not attach with `ptrace`, because attaching stops the process. A default Yama `ptrace_scope` of 1 lets a process read only its children, so reading a game needs `kernel.yama.ptrace_scope=0` or `CAP_SYS_PTRACE`. The reader does not change that setting. Executables under `/bin`, `/sbin`, `/lib`, `/lib64`, `/usr/bin`, `/usr/sbin`, `/usr/lib`, `/usr/lib64`, and `/usr/libexec` are refused, as is any setuid or setgid executable. `/usr/local`, `/usr/games`, and `/opt` are left alone. The window list comes from the X11 `_NET_WM_PID` property, which includes XWayland windows. A native Wayland window is not listed. If the display cannot be queried, processes are still listed. A pack that sets `process_name` finds the process either way.
+
+On macOS it uses `task_for_pid`, `mach_vm_read_overwrite`, and `mach_vm_write`. macOS allows that only when the SNI binary is signed with the `com.apple.security.cs.debugger` entitlement, and the user may also have to allow SNI under Developer Tools. Window titles need Screen Recording permission. If that list cannot be queried, processes are still listed. Executables under `/System/Library`, `/System/Applications`, `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/libexec`, and `/Applications/Utilities` are refused. A protected system process fails to open.
+
+Build a 64-bit binary. On Windows and Linux, a 32-bit build cannot read a 64-bit process.
+
 ## Configuration
 
 All configuration options are exposed via environment variables. At start-up,
@@ -80,6 +96,7 @@ The following environment variables are defined:
 | NWA_PORT_RANGE            | 48879                                | nwa: default starting port number for port range (0xbeef)                                                                                                 |
 | NWA_DISABLE_OLD_RANGE     | 1                                    | nwa: set to 1 to disable deprecated port range 65400..65409                                                                                               |
 | SNI_PROXY_BACKEND_HOST    |                                      | proxy: host:port of remote SNI instance to proxy requests to.  For example, to use with [SNES on a Mister](https://github.com/MiSTer-devel/SNES_MiSTer)   |
+| SNI_PC_DISABLE            | 0                                    | pc: set to 1 to disable the process memory reader                                                                                                         |
 
 ### USB2SNES Compatibility
 

@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"sni/cmd/sni/config"
+	pcpb "sni/protos/pc"
+	"sni/services/pcmemory"
 	"sni/util"
 	"strconv"
 	"time"
@@ -29,24 +31,39 @@ func StartGrpcServer() {
 	// Parse env vars:
 	ListenHost = config.Config.GetString("grpc_listen_host")
 
-	const maxMessageSize = 100 * 1024 * 1024 // 100 MB
+	GrpcServer = newGrpcServer()
+	registerDeviceServices(GrpcServer)
+	// PcMemory is a separate service. It does not replace DeviceMemory.
+	// It stays off grpc-web: that listener allows every origin, and a
+	// browser on this computer connects from loopback.
+	pcpb.RegisterPcMemoryServer(GrpcServer, pcmemory.NewService())
+	pcmemory.LogStatus()
+	reflection.Register(GrpcServer)
 
-	// create gRPC server:
-	GrpcServer = grpc.NewServer(
+	webServer := newGrpcServer()
+	registerDeviceServices(webServer)
+	reflection.Register(webServer)
+
+	go serveGrpc()
+	go serveGrpcWeb(webServer)
+}
+
+func newGrpcServer() *grpc.Server {
+	const maxMessageSize = 100 * 1024 * 1024 // 100 MB
+	return grpc.NewServer(
 		grpc.ChainUnaryInterceptor(logTimingInterceptor),
 		grpc.ChainStreamInterceptor(reportErrorStreamInterceptor),
 		grpc.MaxRecvMsgSize(maxMessageSize),
 	)
-	sni.RegisterDevicesServer(GrpcServer, &DevicesService{})
-	sni.RegisterDeviceMemoryServer(GrpcServer, &DeviceMemoryService{})
-	sni.RegisterDeviceControlServer(GrpcServer, &DeviceControlService{})
-	sni.RegisterDeviceFilesystemServer(GrpcServer, &DeviceFilesystem{})
-	sni.RegisterDeviceInfoServer(GrpcServer, &DeviceInfoService{})
-	sni.RegisterDeviceNWAServer(GrpcServer, &DeviceNWAService{})
-	reflection.Register(GrpcServer)
+}
 
-	go serveGrpc()
-	go serveGrpcWeb()
+func registerDeviceServices(server *grpc.Server) {
+	sni.RegisterDevicesServer(server, &DevicesService{})
+	sni.RegisterDeviceMemoryServer(server, &DeviceMemoryService{})
+	sni.RegisterDeviceControlServer(server, &DeviceControlService{})
+	sni.RegisterDeviceFilesystemServer(server, &DeviceFilesystem{})
+	sni.RegisterDeviceInfoServer(server, &DeviceInfoService{})
+	sni.RegisterDeviceNWAServer(server, &DeviceNWAService{})
 }
 
 func serveGrpc() {
@@ -93,12 +110,12 @@ func listenGrpc(listenAddr string) {
 	log.Println("grpc: exit")
 }
 
-func serveGrpcWeb() {
+func serveGrpcWeb(server *grpc.Server) {
 	defer util.Recover()
 
 	// wrap the GrpcServer with a GrpcWebServer:
 	wrappedGrpc := grpcweb.WrapServer(
-		GrpcServer,
+		server,
 		grpcweb.WithWebsockets(true),
 		grpcweb.WithOriginFunc(func(origin string) bool { return true }),
 		grpcweb.WithWebsocketOriginFunc(func(req *http.Request) bool { return true }),

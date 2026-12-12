@@ -88,6 +88,10 @@ var (
 
 		"proxy_disable":      false,
 		"proxy_backend_host": "",
+
+		// PcMemory reads other processes on this machine. It is separate from
+		// the SNES drivers. Set SNI_PC_DISABLE=1 to turn it off.
+		"pc_disable": false,
 	}
 	nwaConfigs = map[string]any{
 		"nwa_port_range":        NwaDefaultPort,
