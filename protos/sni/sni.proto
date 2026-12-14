@@ -66,6 +66,65 @@ service DeviceNWA {
   rpc NWACommand(NWACommandRequest) returns (NWACommandResponse) {}
 }
 
+// Memory watches: the device reads memory by itself each time an SNES-side counter byte reaches a
+// chosen value, such as once per frame, and the stream delivers it. Only available if DeviceCapability
+// WatchMemory is present.
+service DeviceMemoryWatch {
+  // Report the device's watch limits. They apply to all clients of the device together.
+  rpc WatchInfo(WatchInfoRequest) returns (WatchInfoResponse) {}
+
+  // Watch a counter byte in the device's memory, such as the low byte of a frame counter that SNES
+  // code increments every frame, after the frame's work is done. The watch fires each time the
+  // counter changes to a value with (counter & ((1 << counterBits) - 1)) == counterPhase, so a
+  // counter that increments once per frame fires it once every 2^counterBits frames; with
+  // counterBits 0 (and counterPhase 0) it fires on every change. Each time it fires, the device reads
+  // the request's reads and the stream sends them. Matching values that were missed, because the
+  // device was busy or the client fell behind, are counted in skipped.
+  //
+  // The stream runs until the client cancels it or the device is lost. Watches of all clients with
+  // the same counter, counterBits and counterPhase share one watcher on the device, which reads the
+  // union of their reads.
+  rpc WatchMemory(WatchMemoryRequest) returns (stream WatchMemoryResponse) {}
+}
+
+// SRAM control: turn the device's SRAM auto-save off and save SRAM on request instead. Only available
+// if DeviceCapability SRAMControl is present.
+service DeviceSRAM {
+  // Override the device's SRAM auto-save for the running game. The override lasts until it is cleared
+  // or SNI closes the device.
+  rpc SetSRAMAutoSave(SetSRAMAutoSaveRequest) returns (SetSRAMAutoSaveResponse) {}
+
+  // Write the running game's SRAM to its save file now.
+  rpc SyncSRAM(SyncSRAMRequest) returns (SyncSRAMResponse) {}
+}
+
+// More file operations on the device's SD card. Only available if DeviceCapability FilesystemExt is
+// present.
+service DeviceFilesystemExt {
+  // Describe a file or folder, and with freeSpace also the card's size and free space (which can take
+  // several seconds the first time after the card is mounted).
+  rpc StatFile(StatFileRequest) returns (StatFileResponse) {}
+
+  // Move or rename a file or folder; the destination may be in another folder, which must exist.
+  rpc MoveFile(MoveFileRequest) returns (MoveFileResponse) {}
+
+  // Set a file's or folder's modification time and attributes.
+  rpc SetFileInfo(SetFileInfoRequest) returns (SetFileInfoResponse) {}
+
+  // Shorten a file.
+  rpc TruncateFile(TruncateFileRequest) returns (TruncateFileResponse) {}
+
+  // Compute on the device the CRC-32 (as zlib's crc32) of a file, or of a range of it.
+  rpc FileCRC32(FileCRC32Request) returns (FileCRC32Response) {}
+
+  // Read a file, or a range of it, streamed: the first response carries the file's size.
+  rpc ReadFile(ReadFileRequest) returns (stream ReadFileResponse) {}
+
+  // Write a file, or a range of it, streamed: the first request names the file, and all requests carry
+  // the data in order. SNI responds as the data is sent to the device, and finally with done set.
+  rpc WriteFile(stream WriteFileRequest) returns (stream WriteFileResponse) {}
+}
+
 //////////////////////////////////////////////////////////////////////////////////////////////////
 // enums
 //////////////////////////////////////////////////////////////////////////////////////////////////
@@ -122,6 +181,21 @@ enum DeviceCapability {
   BootFile = 16;
 
   NWACommand = 20;
+
+  // DeviceMemoryWatch
+  WatchMemory = 30;
+  // DeviceSRAM
+  SRAMControl = 31;
+  // DeviceFilesystemExt
+  FilesystemExt = 32;
+}
+
+// SRAM auto-save override for DeviceSRAM.SetSRAMAutoSave
+enum SRAMAutoSaveMode {
+  // clear the override: auto-save as the device is configured to
+  SRAMAutoSaveFollowConfig = 0;
+  SRAMAutoSaveDisable = 1;
+  SRAMAutoSaveEnable = 2;
 }
 
 // fields to query from DeviceInfo.FetchFields
@@ -423,4 +497,204 @@ message NWACommandResponse {
   string uri = 1;
   repeated NWAASCIIItem asciiReply = 2;
   optional bytes binaryReplay = 3;
+}
+
+//////////////////////////////////////////////////////////////////////////////////////////////////
+// DeviceMemoryWatch messages
+//////////////////////////////////////////////////////////////////////////////////////////////////
+
+message WatchInfoRequest {
+  string uri = 1;
+}
+message WatchInfoResponse {
+  string uri = 1;
+  // distinct (counter, counterBits, counterPhase) combinations that can be watched at once
+  uint32 maxWatchers = 2;
+  // regions of up to 256 bytes all watches together can read; reads that overlap or touch are
+  // combined first
+  uint32 maxRegions = 3;
+  // about how many bytes per frame the device can send, for all watches that fire on the same frame
+  // and other memory requests together; beyond it events are skipped
+  uint32 frameBudget = 4;
+}
+
+message WatchMemoryRequest {
+  string uri = 1;
+
+  // the counter byte to watch
+  uint32        counterAddress = 2;
+  AddressSpace  counterAddressSpace = 3;
+  MemoryMapping counterMemoryMapping = 4;
+  // counterBits 1 to 8: fire when the counter changes to a value with
+  // (counter & ((1 << counterBits) - 1)) == counterPhase; counterBits 0 (counterPhase 0): fire on
+  // every change of the counter
+  uint32 counterBits = 5;
+  uint32 counterPhase = 6;
+
+  // the memory to read each time the watch fires
+  repeated ReadMemoryRequest reads = 7;
+}
+message WatchMemoryResponse {
+  string uri = 1;
+  // the counter value that fired the watch
+  uint32 counter = 2;
+  // matching counter values missed since the previous response: values the counter passed over
+  // while the device was too busy to check it (taking the counter as going up by 1 per frame), and
+  // fires that sent no data because the connection or the client could not keep up
+  uint32 skipped = 3;
+  // the reads, in request order
+  repeated ReadMemoryResponse responses = 4;
+}
+
+//////////////////////////////////////////////////////////////////////////////////////////////////
+// DeviceSRAM messages
+//////////////////////////////////////////////////////////////////////////////////////////////////
+
+message SetSRAMAutoSaveRequest {
+  string uri = 1;
+  SRAMAutoSaveMode mode = 2;
+}
+message SetSRAMAutoSaveResponse {
+  string uri = 1;
+  // auto-save is on now
+  bool sramAutoSaveEnabled = 2;
+  // an override is active
+  bool sramAutoSaveOverridden = 3;
+}
+message SyncSRAMRequest {
+  string uri = 1;
+}
+message SyncSRAMResponse {
+  string uri = 1;
+}
+
+//////////////////////////////////////////////////////////////////////////////////////////////////
+// DeviceFilesystemExt messages
+//////////////////////////////////////////////////////////////////////////////////////////////////
+
+message StatFileRequest {
+  string uri = 1;
+  string path = 2;
+  // also report the card's size and free space
+  bool freeSpace = 3;
+}
+message StatFileResponse {
+  string uri = 1;
+  string path = 2;
+  // size in bytes; 0 for a folder
+  uint32 size = 3;
+  // FAT date and time of the last modification, local time.
+  // fdate: bits 15-9 year - 1980, 8-5 month, 4-0 day; ftime: bits 15-11 hour, 10-5 minute,
+  // 4-0 second / 2.
+  uint32 fdate = 4;
+  uint32 ftime = 5;
+  // FAT attributes: $01 read-only, $02 hidden, $04 system, $10 folder, $20 archive
+  uint32 attr = 6;
+  // with freeSpace:
+  uint32 clusterBytes = 7;
+  uint32 totalClusters = 8;
+  uint32 freeClusters = 9;
+}
+
+message MoveFileRequest {
+  string uri = 1;
+  string path = 2;
+  // the full new path, which may be in another folder
+  string newPath = 3;
+  // remove an existing file at newPath first (not atomic: if the move then fails, it is gone)
+  bool replace = 4;
+}
+message MoveFileResponse {
+  string uri = 1;
+  string path = 2;
+  string newPath = 3;
+}
+
+message SetFileInfoRequest {
+  string uri = 1;
+  string path = 2;
+  // set the modification time to fdate and ftime (as in StatFileResponse)
+  bool setTime = 3;
+  uint32 fdate = 4;
+  uint32 ftime = 5;
+  // set the attributes attrMask selects ($01, $02, $04, $20) to their values in attr
+  uint32 attr = 6;
+  uint32 attrMask = 7;
+}
+message SetFileInfoResponse {
+  string uri = 1;
+  string path = 2;
+}
+
+message TruncateFileRequest {
+  string uri = 1;
+  string path = 2;
+  // the new size; not more than the current one
+  uint32 size = 3;
+}
+message TruncateFileResponse {
+  string uri = 1;
+  string path = 2;
+}
+
+message FileCRC32Request {
+  string uri = 1;
+  string path = 2;
+  uint32 offset = 3;
+  // how many bytes; 0 means to the end of the file. A range past the end fails with OUT_OF_RANGE.
+  uint32 length = 4;
+}
+message FileCRC32Response {
+  string uri = 1;
+  string path = 2;
+  uint32 crc32 = 3;
+  // the bytes the CRC covers
+  uint32 length = 4;
+}
+
+message ReadFileRequest {
+  string uri = 1;
+  string path = 2;
+  // where to start; not past the end of the file
+  uint32 offset = 3;
+  // how many bytes to read at most; 0 reads to the end of the file
+  uint32 length = 4;
+}
+message ReadFileResponse {
+  string uri = 1;
+  string path = 2;
+  // the number of bytes the read will deliver, in the first response
+  uint32 size = 3;
+  // where data starts in the file
+  uint32 offset = 4;
+  bytes data = 5;
+}
+
+message WriteFileRequest {
+  // uri, path, offset, size, truncate, atomic and verify are read from the first request only
+  string uri = 1;
+  string path = 2;
+  // where in the file to write; not past its end. A missing file is created.
+  uint32 offset = 3;
+  // how many bytes the requests' data will add up to
+  uint32 size = 4;
+  // create the file, or empty it if it exists, before writing; needs offset 0
+  bool truncate = 5;
+  // write a temporary file in the same folder and move it over path once all is written (and, with
+  // verify, checked), so path never holds a partial file; needs truncate
+  bool atomic = 6;
+  // check the written range against a CRC-32 the device computes; a mismatch fails with DATA_LOSS
+  bool verify = 7;
+  bytes data = 8;
+}
+message WriteFileResponse {
+  string uri = 1;
+  string path = 2;
+  // bytes sent to the device so far
+  uint32 written = 3;
+  // set in the last response, which also has the CRC-32 of the data written
+  bool done = 4;
+  uint32 crc32 = 5;
+  // the device's CRC-32 of the written range matched (with verify)
+  bool verified = 6;
 }

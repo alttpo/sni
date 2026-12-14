@@ -72,6 +72,13 @@ var (
 		// succeed, so this isolates the timing from the logging.
 		"fxpakpro_chunk_delay": "0s",
 
+		// The fxpaktcp driver connects to emulators that serve the FX Pak Pro
+		// USB protocol over TCP, as snes9x-remex does on 127.0.0.1:24940.
+		// The fxpakpro timeouts apply to it.
+		"fxpaktcp_disable": false,
+		// Comma-separated TCP addresses to look for them at; empty for none.
+		"fxpaktcp_hosts": "127.0.0.1:24940",
+
 		"retroarch_disable":    false,
 		"retroarch_hosts":      "localhost:55355",
 		"retroarch_detect_log": false,

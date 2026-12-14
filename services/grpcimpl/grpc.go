@@ -43,6 +43,9 @@ func StartGrpcServer() {
 	sni.RegisterDeviceFilesystemServer(GrpcServer, &DeviceFilesystem{})
 	sni.RegisterDeviceInfoServer(GrpcServer, &DeviceInfoService{})
 	sni.RegisterDeviceNWAServer(GrpcServer, &DeviceNWAService{})
+	sni.RegisterDeviceMemoryWatchServer(GrpcServer, &DeviceMemoryWatchService{})
+	sni.RegisterDeviceSRAMServer(GrpcServer, &DeviceSRAMService{})
+	sni.RegisterDeviceFilesystemExtServer(GrpcServer, &DeviceFilesystemExtService{})
 	reflection.Register(GrpcServer)
 
 	go serveGrpc()

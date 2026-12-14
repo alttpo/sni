@@ -69,6 +69,8 @@ The following environment variables are defined:
 | SNI_FXPAKPRO_WRITE_TIMEOUT | 15s                                 | fxpakpro: how long the device may accept no data before a request fails                                                                                   |
 | SNI_FXPAKPRO_HONOR_CALLER_DEADLINE | 1                           | fxpakpro: set to 0 to make clients wait for device commands to finish even past their gRPC deadline; see [gRPC Deadlines and Cancellation](#grpc-deadlines-and-cancellation) |
 | SNI_FXPAKPRO_CHUNK_DELAY  | 0s                                   | fxpakpro: optional pause after each 512-byte chunk written during a transfer (diagnostic)                                                                 |
+| SNI_FXPAKTCP_DISABLE      | 0                                    | fxpaktcp: set to 1 to disable the driver for emulators that serve the FX Pak Pro USB protocol over TCP                                                    |
+| SNI_FXPAKTCP_HOSTS        | 127.0.0.1:24940                      | fxpaktcp: comma-separated host:port list to look for such emulators at; empty for none                                                                    |
 | SNI_RETROARCH_DISABLE     | 0                                    | retroarch: set to 1 to disable Retroarch driver                                                                                                           |
 | SNI_RETROARCH_HOSTS       | localhost:55355                      | retroarch: list of comma-delimited host:port pairs to detect retroarch instances on; configure these with `network_cmd_port` setting in `retroarch.cfg`   |
 | SNI_RETROARCH_DETECT_LOG  | 0                                    | retroarch: set to 1 to enable logging of RA emulator detection                                                                                            |
@@ -204,6 +206,11 @@ SNI offers four primary gRPC services:
 * `DeviceControl`
 * `DeviceFilesystem`
 
+and, for devices with the matching capability, three more:
+* `DeviceMemoryWatch` (`WatchMemory`)
+* `DeviceSRAM` (`SRAMControl`)
+* `DeviceFilesystemExt` (`FilesystemExt`)
+
 Let's start with the [Devices](#devices) service as it serves as the main entry
 point to SNI.
 
@@ -265,6 +272,7 @@ Device URIs are as follows:
 * `ra://127.0.0.1:55355` (RetroArch instance)
 * `fxpakpro://./COM4` (FX Pak Pro on Windows)
 * `fxpakpro://./dev/cu.usbmodemDEMO000000001` (FX Pak Pro on MacOS)
+* `fxpaktcp://127.0.0.1:24940` (an emulator serving the FX Pak Pro USB protocol over TCP)
 * `luabridge://127.0.0.1:50996` (Lua Bridge client)
 
 These URIs are NOT URLs; they have no meaning outside the SNI system. They
@@ -316,6 +324,7 @@ which correspond with the internal driver that the device is detected by.
 These `kind` values are:
 
 * `fxpakpro`
+* `fxpaktcp`
 * `luabridge`
 * `retroarch`
 
@@ -347,6 +356,13 @@ enum DeviceCapability {
   BootFile = 16;
 
   NWACommand = 20;
+
+  // DeviceMemoryWatch
+  WatchMemory = 30;
+  // DeviceSRAM
+  SRAMControl = 31;
+  // DeviceFilesystemExt
+  FilesystemExt = 32;
 }
 ```
 
@@ -591,6 +607,42 @@ On devices that support it, this method allows the application to simply
 toggle the paused/running state of emulation. There is no feedback whether
 the command was successful nor what the resulting state of paused/running is
 after the toggle. This is generally not supported on real hardware.
+
+### DeviceMemoryWatch
+
+Available with the `WatchMemory` capability: an FX Pak Pro whose firmware has the
+USB protocol extensions (sd2snes `README.USB-Extensions.md`), or an emulator that
+serves them over TCP.
+
+`WatchMemory` streams memory reads that the device takes by itself each time an
+SNES-side counter byte reaches a chosen value, such as once per frame, so nothing
+is polled and no frame is read twice or missed without being counted in
+`skipped`. Watches of all clients with the same counter, `counterBits` and
+`counterPhase` share one watcher on the device, which reads the union of their
+reads. `WatchInfo` reports the limits, which all clients of a device share: the
+distinct counters (`maxWatchers`), the 256-byte regions all watches together can
+read (`maxRegions`), and about how many bytes per frame the device can send
+(`frameBudget`).
+
+While watches run, `DeviceMemory` reads and writes are served inside the watch
+session. Other requests (files, control, `FetchFields`) end it briefly; the
+watches miss a frame or two and carry on.
+
+### DeviceSRAM
+
+Available with the `SRAMControl` capability. `SetSRAMAutoSave` turns the device's
+SRAM auto-save off or on for the running game, or back to its configuration;
+`SyncSRAM` writes the game's SRAM to its save file now. The override ends when
+SNI closes the device.
+
+### DeviceFilesystemExt
+
+Available with the `FilesystemExt` capability: `StatFile` (with the card's free
+space), `MoveFile` (into another folder, optionally replacing a file),
+`SetFileInfo`, `TruncateFile`, `FileCRC32` (computed on the device), and streamed
+`ReadFile` and `WriteFile` of a whole file or a range. `WriteFile` can truncate,
+write atomically (to a temporary file moved into place once complete) and verify
+the result against the device's CRC-32.
 
 ## gRPC Deadlines and Cancellation
 

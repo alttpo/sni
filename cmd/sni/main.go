@@ -91,6 +91,7 @@ func main() {
 
 	// explicitly initialize all the drivers:
 	fxpakpro.DriverInit()
+	fxpakpro.TCPDriverInit()
 	emunwa.DriverInit()
 	luabridge.DriverInit()
 	retroarch.DriverInit()
