@@ -67,6 +67,10 @@ func TestMain(m *testing.M) {
 
 	devconfig.Set(devconfig.Map{"fxpaktcp_hosts": sim.Addr()})
 	fxpakpro.TCPDriverInit()
+	if os.Getenv("SNI_FXPAK_HW") != "" {
+		// the USB serial driver too, for TestHW
+		fxpakpro.DriverInit()
+	}
 
 	srv := grpc.NewServer()
 	sni.RegisterDevicesServer(srv, &DevicesService{})
