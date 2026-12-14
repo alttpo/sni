@@ -73,7 +73,7 @@ var (
 		"fxpakpro_chunk_delay": "0s",
 
 		// The fxpaktcp driver connects to emulators that serve the FX Pak Pro
-		// USB protocol over TCP, as snes9x-remex does on 127.0.0.1:24940.
+		// USB protocol over TCP, as snes9x does on 127.0.0.1:24940.
 		// The fxpakpro timeouts apply to it.
 		"fxpaktcp_disable": false,
 		// Comma-separated TCP addresses to look for them at; empty for none.
