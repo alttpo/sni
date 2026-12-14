@@ -15,6 +15,9 @@ type DeviceFilesystem struct {
 }
 
 func (d *DeviceFilesystem) ReadDirectory(ctx context.Context, request *sni.ReadDirectoryRequest) (grsp *sni.ReadDirectoryResponse, gerr error) {
+	// device errors carry their gRPC code
+	defer func() { gerr = grpcError(gerr) }()
+
 	uri, err := url.Parse(request.GetUri())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -53,6 +56,9 @@ func (d *DeviceFilesystem) ReadDirectory(ctx context.Context, request *sni.ReadD
 }
 
 func (d *DeviceFilesystem) MakeDirectory(ctx context.Context, request *sni.MakeDirectoryRequest) (grsp *sni.MakeDirectoryResponse, gerr error) {
+	// device errors carry their gRPC code
+	defer func() { gerr = grpcError(gerr) }()
+
 	uri, err := url.Parse(request.GetUri())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -83,6 +89,9 @@ func (d *DeviceFilesystem) MakeDirectory(ctx context.Context, request *sni.MakeD
 }
 
 func (d *DeviceFilesystem) RemoveFile(ctx context.Context, request *sni.RemoveFileRequest) (grsp *sni.RemoveFileResponse, gerr error) {
+	// device errors carry their gRPC code
+	defer func() { gerr = grpcError(gerr) }()
+
 	uri, err := url.Parse(request.GetUri())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -113,6 +122,9 @@ func (d *DeviceFilesystem) RemoveFile(ctx context.Context, request *sni.RemoveFi
 }
 
 func (d *DeviceFilesystem) RenameFile(ctx context.Context, request *sni.RenameFileRequest) (grsp *sni.RenameFileResponse, gerr error) {
+	// device errors carry their gRPC code
+	defer func() { gerr = grpcError(gerr) }()
+
 	uri, err := url.Parse(request.GetUri())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -144,6 +156,9 @@ func (d *DeviceFilesystem) RenameFile(ctx context.Context, request *sni.RenameFi
 }
 
 func (d *DeviceFilesystem) PutFile(ctx context.Context, request *sni.PutFileRequest) (grsp *sni.PutFileResponse, gerr error) {
+	// device errors carry their gRPC code
+	defer func() { gerr = grpcError(gerr) }()
+
 	uri, err := url.Parse(request.GetUri())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -182,6 +197,9 @@ func (d *DeviceFilesystem) PutFile(ctx context.Context, request *sni.PutFileRequ
 }
 
 func (d *DeviceFilesystem) GetFile(ctx context.Context, request *sni.GetFileRequest) (grsp *sni.GetFileResponse, gerr error) {
+	// device errors carry their gRPC code
+	defer func() { gerr = grpcError(gerr) }()
+
 	uri, err := url.Parse(request.GetUri())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -221,6 +239,9 @@ func (d *DeviceFilesystem) GetFile(ctx context.Context, request *sni.GetFileRequ
 }
 
 func (d *DeviceFilesystem) BootFile(ctx context.Context, request *sni.BootFileRequest) (grsp *sni.BootFileResponse, gerr error) {
+	// device errors carry their gRPC code
+	defer func() { gerr = grpcError(gerr) }()
+
 	uri, err := url.Parse(request.GetUri())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())

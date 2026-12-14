@@ -71,6 +71,29 @@ var (
 		// file and the console) and has been reported to make failing transfers
 		// succeed, so this isolates the timing from the logging.
 		"fxpakpro_chunk_delay": "0s",
+		// Use the Remex (Retro Memory Extensions) protocol with an FXPAK whose
+		// firmware supports it: memory reads and writes are pipelined, so
+		// multi-region reads take far fewer round trips, and the DeviceRemex
+		// service (memory watches, SRAM auto-save control) becomes available.
+		// With firmware that also serves files over Remex, file operations no
+		// longer interrupt the session, and the DeviceRemexFilesystem service
+		// (streamed file transfers) becomes available. Firmware without Remex
+		// is detected and the legacy protocol used instead.
+		"fxpakpro_remex": true,
+
+		// The remex driver connects to emulators with built-in Remex support
+		// over TCP, such as snes9x-remex (on 127.0.0.1:24940 by default).
+		"remex_disable": false,
+		// Comma-separated TCP addresses to look for them at; empty for none.
+		// They offer memory access and the DeviceRemex service, and file
+		// operations and the DeviceRemexFilesystem service when the emulator
+		// serves its virtual SD card (a folder in snes9x's config folder).
+		"remex_hosts": "127.0.0.1:24940",
+		// As fxpakpro_read_timeout, fxpakpro_write_timeout and
+		// fxpakpro_honor_caller_deadline, for the remex driver.
+		"remex_read_timeout":          "15s",
+		"remex_write_timeout":         "15s",
+		"remex_honor_caller_deadline": true,
 
 		"retroarch_disable":    false,
 		"retroarch_hosts":      "localhost:55355",

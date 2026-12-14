@@ -53,6 +53,9 @@ service DeviceFilesystem {
   rpc MakeDirectory(MakeDirectoryRequest) returns (MakeDirectoryResponse) {}
   rpc RemoveFile(RemoveFileRequest) returns (RemoveFileResponse) {}
   rpc RenameFile(RenameFileRequest) returns (RenameFileResponse) {}
+  // PutFile and GetFile move a whole file in one message. For large files, progress, ranges and
+  // checks, devices with the RemexFilesystem capability offer DeviceRemexFilesystem's streamed
+  // WriteFile and ReadFile.
   rpc PutFile(PutFileRequest) returns (PutFileResponse) {}
   rpc GetFile(GetFileRequest) returns (GetFileResponse) {}
   rpc BootFile(BootFileRequest) returns (BootFileResponse) {}
@@ -64,6 +67,127 @@ service DeviceInfo {
 
 service DeviceNWA {
   rpc NWACommand(NWACommandRequest) returns (NWACommandResponse) {}
+}
+
+// Remex (Retro Memory Extensions): capabilities of devices that speak the Remex protocol, such as an
+// FX Pak Pro with Remex firmware or an emulator that emulates one. Devices with the Remex capability
+// implement this service.
+// Remex (Retro Memory Extensions) protocol features beyond DeviceMemory.
+//
+// Opcode coverage: $01 hello is RemexInfo; $02 SetSRAMAutoSave; $03 SyncSRAM; $10-$12 DefineMemorySet,
+// FreeMemorySet, ClearMemorySets; $20 ReadMemorySet; $30 WriteMemorySet; $40-$42 WatchMemory (which
+// and WatchMemorySet (which register and unregister their watcher) and ClearWatches. The inline reads and writes ($21-$2F,
+// $31-$3F) and CMD space access ($50, $51) are what DeviceMemory's Read, MultiRead, Write and
+// MultiWrite use on a Remex device; CMD space is at FxPakPro addresses $01002A00-$01002DFF. SNI
+// manages sessions ($00 exit, BREAK) itself.
+//
+// Region sets and watches belong to the device, not to the gRPC client that made them: any client may
+// use a set by its ID. SNI keeps them across the device's session resets (the few commands Remex
+// lacks, such as BootFile and ResetSystem, briefly leave it), and they last until freed or until SNI
+// loses the device.
+service DeviceRemex {
+  // Report the device's Remex protocol version, limits and SRAM auto-save state.
+  rpc RemexInfo(RemexInfoRequest) returns (RemexInfoResponse) {}
+
+  // Watch a counter byte in the device's memory, such as the low byte of a frame counter that SNES
+  // code increments every frame. With counterBits 1 to 8, the watch fires each time the counter
+  // changes to a value with (counter & ((1 << counterBits) - 1)) == counterPhase, so a counter that
+  // increments once per frame fires it once every 2^counterBits frames. With counterBits 0 (and
+  // counterPhase 0) it fires on every change of the counter: every frame. Each time it fires, the
+  // device reads the request's reads and the stream sends them. Matching values the device did not
+  // get to see, because it was busy or the connection fell behind, are counted in skipped.
+  //
+  // The stream runs until the client cancels it, ClearWatches is called, or the device is lost.
+  // Several watches may run at once, up to the device's maxWatches. Reads are taken while the SNES
+  // runs, so SNES-side code should keep the watched memory stable for a while after updating the
+  // counter.
+  rpc WatchMemory(WatchMemoryRequest) returns (stream WatchMemoryResponse) {}
+
+  // Watch a counter byte as WatchMemory does, reading a stored region set each time it fires. Each
+  // response carries only the set's data, one entry per region in set order; the addresses are those
+  // given to DefineMemorySet. The set cannot be freed while the watch runs.
+  rpc WatchMemorySet(WatchMemorySetRequest) returns (stream WatchMemorySetResponse) {}
+
+  // End every running WatchMemory stream on the device (with status ABORTED).
+  rpc ClearWatches(ClearWatchesRequest) returns (ClearWatchesResponse) {}
+
+  // Store a region set on the device: a list of reads that ReadMemorySet, WriteMemorySet and
+  // WatchMemory can then use by ID, without sending the addresses again.
+  rpc DefineMemorySet(DefineMemorySetRequest) returns (DefineMemorySetResponse) {}
+  // List the stored region sets.
+  rpc ListMemorySets(ListMemorySetsRequest) returns (ListMemorySetsResponse) {}
+  // Free a stored region set. Fails with FAILED_PRECONDITION while a watch uses it.
+  rpc FreeMemorySet(FreeMemorySetRequest) returns (FreeMemorySetResponse) {}
+  // Free every stored region set. Fails with FAILED_PRECONDITION, freeing nothing, while a watch uses
+  // one.
+  rpc ClearMemorySets(ClearMemorySetsRequest) returns (ClearMemorySetsResponse) {}
+  // Read all the memory of a stored region set in one request.
+  rpc ReadMemorySet(ReadMemorySetRequest) returns (ReadMemorySetResponse) {}
+  // Write all the memory of a stored region set in one request.
+  rpc WriteMemorySet(WriteMemorySetRequest) returns (WriteMemorySetResponse) {}
+
+  // Override the device's SRAM auto-save. The override lasts until it is cleared, or SNI loses the
+  // device.
+  rpc SetSRAMAutoSave(SetSRAMAutoSaveRequest) returns (SetSRAMAutoSaveResponse) {}
+
+  // Write the running game's SRAM to its save file now.
+  rpc SyncSRAM(SyncSRAMRequest) returns (SyncSRAMResponse) {}
+}
+
+// Files on the SD card of a Remex device, such as an FX Pak Pro with Remex firmware, or the folder an
+// emulated one serves as its card. Devices with the RemexFilesystem capability implement this service.
+// The requests are Remex protocol requests ($60-$6F), so they do not interrupt WatchMemory streams or
+// other memory access, and run while a game does.
+//
+// Paths are absolute, with "/" between folders, and case-insensitive as on FAT; "/" is the root
+// folder. Each component is 1 to 255 characters that code page 1252 can represent, not "." or "..",
+// without a trailing space or dot, and none of " * : < > ? \ | or control characters; the whole path
+// is at most maxPath characters. A path that breaks these rules fails with INVALID_ARGUMENT.
+//
+// SNI manages the device's file handles: every request names a path. When all the device's handles are
+// in use, requests wait for one. Errors: NOT_FOUND for a missing file or folder, ALREADY_EXISTS,
+// FAILED_PRECONDITION for a read-only, open or non-empty file or folder, or when the device has no card
+// or no filesystem, INVALID_ARGUMENT for a bad path or argument, RESOURCE_EXHAUSTED when the card is
+// full, UNAVAILABLE while MSU-1 streams from the card (retry later), and ABORTED when the device's
+// Remex session ended during the request.
+service DeviceRemexFilesystem {
+  // Report the device's filesystem limits and state, and with freeSpace the card's size and free space
+  // (which can take several seconds the first time after the card is mounted).
+  rpc FilesystemInfo(RemexFilesystemInfoRequest) returns (RemexFilesystemInfoResponse) {}
+
+  // Describe a file or folder.
+  rpc Stat(RemexStatRequest) returns (RemexStatResponse) {}
+
+  // List a folder, without "." and "..", in the order its entries are stored: one response per batch
+  // the device sends.
+  rpc ListDirectory(RemexListDirectoryRequest) returns (stream RemexListDirectoryResponse) {}
+
+  // Create a folder.
+  rpc MakeDirectory(RemexMakeDirectoryRequest) returns (RemexMakeDirectoryResponse) {}
+
+  // Remove a file or an empty folder.
+  rpc Remove(RemexRemoveRequest) returns (RemexRemoveResponse) {}
+
+  // Rename or move a file or folder.
+  rpc Rename(RemexRenameRequest) returns (RemexRenameResponse) {}
+
+  // Set a file's or folder's modification time and attributes.
+  rpc SetFileInfo(RemexSetFileInfoRequest) returns (RemexSetFileInfoResponse) {}
+
+  // Read a file, or a range of it, streamed: the first response carries the file's size.
+  rpc ReadFile(RemexReadFileRequest) returns (stream RemexReadFileResponse) {}
+
+  // Write a file, streamed: the first request names the file, the rest carry the data in order. SNI
+  // responds each time the device has written more of it to the card, and finally with done set.
+  // Cancelling, or ending the request stream early, closes the file; with atomic the partial
+  // temporary file is removed.
+  rpc WriteFile(stream RemexWriteFileRequest) returns (stream RemexWriteFileResponse) {}
+
+  // Shorten a file.
+  rpc TruncateFile(RemexTruncateFileRequest) returns (RemexTruncateFileResponse) {}
+
+  // Compute on the device the CRC-32 (as zlib's crc32) of a file, or of a range of it.
+  rpc FileCRC32(RemexFileCRC32Request) returns (RemexFileCRC32Response) {}
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////////////
@@ -122,6 +246,19 @@ enum DeviceCapability {
   BootFile = 16;
 
   NWACommand = 20;
+
+  // the device implements the DeviceRemex service
+  Remex = 30;
+  // the device implements the DeviceRemexFilesystem service
+  RemexFilesystem = 31;
+}
+
+// how SetSRAMAutoSave overrides SRAM auto-save
+enum SRAMAutoSaveMode {
+  // clear the override: auto-save as the device is configured to
+  SRAMAutoSaveFollowConfig = 0;
+  SRAMAutoSaveDisable = 1;
+  SRAMAutoSaveEnable = 2;
 }
 
 // fields to query from DeviceInfo.FetchFields
@@ -423,4 +560,374 @@ message NWACommandResponse {
   string uri = 1;
   repeated NWAASCIIItem asciiReply = 2;
   optional bytes binaryReplay = 3;
+}
+
+//////////////////////////////////////////////////////////////////////////////////////////////////
+// remex messages
+//////////////////////////////////////////////////////////////////////////////////////////////////
+
+message RemexInfoRequest {
+  string uri = 1;
+}
+message RemexInfoResponse {
+  string uri = 1;
+  // Remex protocol version
+  uint32 protocolVersion = 2;
+  // device firmware version
+  uint32 firmwareVersion = 3;
+  // most WatchMemory streams that can run at once on this device
+  uint32 maxWatches = 4;
+  // most memory regions of up to 256 bytes, across all region sets: stored ones, and one per
+  // WatchMemory that gives its own reads
+  uint32 maxWatchRegions = 5;
+  // whether SRAM auto-save is enabled, and whether that is because of SetSRAMAutoSave
+  bool sramAutoSaveEnabled = 6;
+  bool sramAutoSaveOverridden = 7;
+  // most region sets that can exist at once: stored ones, and one per WatchMemory that gives its own
+  // reads
+  uint32 maxMemorySets = 8;
+}
+
+message WatchMemoryRequest {
+  string uri = 1;
+
+  // the counter byte to watch
+  uint32        counterAddress = 2;
+  AddressSpace  counterAddressSpace = 3;
+  MemoryMapping counterMemoryMapping = 4;
+  // counterBits 1 to 8: fire when the counter changes to a value with
+  // (counter & ((1 << counterBits) - 1)) == counterPhase; counterBits 0 (counterPhase 0): fire on
+  // every change of the counter
+  uint32 counterBits = 5;
+  uint32 counterPhase = 6;
+
+  // the memory to read each time the watch fires; at most 65280 bytes in all, split into regions of
+  // up to 256 bytes; one watch can use up to 255 regions, and all region sets together (including the
+  // one each WatchMemory makes) up to the device's maxWatchRegions
+  repeated ReadMemoryRequest reads = 7;
+}
+message WatchMemoryResponse {
+  string uri = 1;
+  // the counter value that fired the watch
+  uint32 counter = 2;
+  // matching counter values missed since the previous response: values the counter passed over
+  // while the device was too busy to check it (taking the counter as going up by 1 per frame), and
+  // fires that sent no data because the connection could not keep up
+  uint32 skipped = 3;
+  // the reads, in request order
+  repeated ReadMemoryResponse responses = 4;
+}
+
+message WatchMemorySetRequest {
+  string uri = 1;
+
+  // the counter byte to watch, as in WatchMemoryRequest
+  uint32        counterAddress = 2;
+  AddressSpace  counterAddressSpace = 3;
+  MemoryMapping counterMemoryMapping = 4;
+  uint32 counterBits = 5;
+  uint32 counterPhase = 6;
+
+  // the stored region set to read each time the watch fires
+  uint32 memorySetId = 7;
+}
+message WatchMemorySetResponse {
+  string uri = 1;
+  uint32 memorySetId = 2;
+  // the counter value that fired the watch
+  uint32 counter = 3;
+  // matching counter values missed since the previous response, as in WatchMemoryResponse
+  uint32 skipped = 4;
+  // one per region of the set, in set order
+  repeated bytes data = 5;
+}
+
+message ClearWatchesRequest {
+  string uri = 1;
+}
+message ClearWatchesResponse {
+  string uri = 1;
+}
+
+message MemorySet {
+  // the set's ID, for the other DeviceRemex methods
+  uint32 memorySetId = 1;
+  // the set's regions, as defined; data is empty
+  repeated ReadMemoryResponse regions = 2;
+  // the sum of the regions' sizes
+  uint32 totalSize = 3;
+  // the number of running WatchMemory streams that use the set
+  uint32 watches = 4;
+}
+
+message DefineMemorySetRequest {
+  string uri = 1;
+  // at most 65280 bytes in all, split on the device into regions of up to 256 bytes (at most 255 of
+  // them); CMD space cannot be in a set
+  repeated ReadMemoryRequest regions = 2;
+}
+message DefineMemorySetResponse {
+  string uri = 1;
+  MemorySet memorySet = 2;
+}
+
+message ListMemorySetsRequest {
+  string uri = 1;
+}
+message ListMemorySetsResponse {
+  string uri = 1;
+  repeated MemorySet memorySets = 2;
+}
+
+message FreeMemorySetRequest {
+  string uri = 1;
+  uint32 memorySetId = 2;
+}
+message FreeMemorySetResponse {
+  string uri = 1;
+}
+
+message ClearMemorySetsRequest {
+  string uri = 1;
+}
+message ClearMemorySetsResponse {
+  string uri = 1;
+}
+
+message ReadMemorySetRequest {
+  string uri = 1;
+  uint32 memorySetId = 2;
+}
+message ReadMemorySetResponse {
+  string uri = 1;
+  uint32 memorySetId = 2;
+  // one per region of the set, in set order
+  repeated bytes data = 3;
+}
+
+message WriteMemorySetRequest {
+  string uri = 1;
+  uint32 memorySetId = 2;
+  // one per region of the set, in set order, each exactly the region's size
+  repeated bytes data = 3;
+}
+message WriteMemorySetResponse {
+  string uri = 1;
+  uint32 memorySetId = 2;
+}
+
+message SetSRAMAutoSaveRequest {
+  string uri = 1;
+  SRAMAutoSaveMode mode = 2;
+}
+message SetSRAMAutoSaveResponse {
+  string uri = 1;
+  bool sramAutoSaveEnabled = 2;
+  bool sramAutoSaveOverridden = 3;
+}
+
+message SyncSRAMRequest {
+  string uri = 1;
+}
+message SyncSRAMResponse {
+  string uri = 1;
+}
+
+// how WriteFile treats an existing or a missing file
+enum RemexWriteMode {
+  // write into an existing file; NOT_FOUND if it is missing
+  RemexWriteOpenExisting = 0;
+  // create the file; ALREADY_EXISTS if it exists
+  RemexWriteCreateNew = 1;
+  // create the file, or empty it if it exists
+  RemexWriteTruncate = 2;
+  // write into the file, creating it if it is missing
+  RemexWriteOpenOrCreate = 3;
+}
+
+message RemexFilesystemInfoRequest {
+  string uri = 1;
+  // also report the card's size and free space
+  bool freeSpace = 2;
+}
+message RemexFilesystemInfoResponse {
+  string uri = 1;
+  // most files and folders open at once, across all requests; and of each kind
+  uint32 maxHandles = 2;
+  uint32 maxFiles = 3;
+  uint32 maxDirs = 4;
+  // longest path, in code page 1252 characters
+  uint32 maxPath = 5;
+  // whether a card is mounted; file requests fail with FAILED_PRECONDITION without one
+  bool cardMounted = 6;
+  // whether MSU-1 is streaming from the card; file requests fail with UNAVAILABLE meanwhile
+  bool msu1Active = 7;
+  // with freeSpace: the card's cluster size in bytes, and its total and free clusters
+  uint32 clusterBytes = 8;
+  uint32 totalClusters = 9;
+  uint32 freeClusters = 10;
+}
+
+// a file or folder
+message RemexDirEntry {
+  // the name as stored, or the 8.3 short name if shortName
+  string name = 1;
+  // size in bytes; 0 for a folder
+  uint32 size = 2;
+  // FAT date and time of the last modification, local time; 0 when unknown.
+  // fdate: bits 15-9 year - 1980, 8-5 month, 4-0 day; ftime: bits 15-11 hour, 10-5 minute,
+  // 4-0 second / 2.
+  uint32 fdate = 3;
+  uint32 ftime = 4;
+  // FAT attributes: $01 read-only, $02 hidden, $04 system, $10 folder, $20 archive
+  uint32 attr = 5;
+  // the long name has characters the device cannot represent, and name is its 8.3 short name
+  bool shortName = 6;
+}
+
+message RemexStatRequest {
+  string uri = 1;
+  string path = 2;
+}
+message RemexStatResponse {
+  string uri = 1;
+  string path = 2;
+  RemexDirEntry entry = 3;
+}
+
+message RemexListDirectoryRequest {
+  string uri = 1;
+  string path = 2;
+}
+message RemexListDirectoryResponse {
+  string uri = 1;
+  string path = 2;
+  repeated RemexDirEntry entries = 3;
+}
+
+message RemexMakeDirectoryRequest {
+  string uri = 1;
+  string path = 2;
+  // an existing folder is not an error
+  bool existOk = 3;
+  // create missing parent folders too
+  bool parents = 4;
+}
+message RemexMakeDirectoryResponse {
+  string uri = 1;
+  string path = 2;
+}
+
+message RemexRemoveRequest {
+  string uri = 1;
+  string path = 2;
+}
+message RemexRemoveResponse {
+  string uri = 1;
+  string path = 2;
+}
+
+message RemexRenameRequest {
+  string uri = 1;
+  string path = 2;
+  // the full new path, which may be in another folder
+  string newPath = 3;
+  // remove an existing file at newPath first
+  bool replace = 4;
+}
+message RemexRenameResponse {
+  string uri = 1;
+  string path = 2;
+  string newPath = 3;
+}
+
+message RemexSetFileInfoRequest {
+  string uri = 1;
+  string path = 2;
+  // set the modification time to fdate and ftime (as in RemexDirEntry)
+  bool setTime = 3;
+  uint32 fdate = 4;
+  uint32 ftime = 5;
+  // set the attributes attrMask selects ($01, $02, $04, $20) to their values in attr
+  uint32 attr = 6;
+  uint32 attrMask = 7;
+}
+message RemexSetFileInfoResponse {
+  string uri = 1;
+  string path = 2;
+}
+
+message RemexReadFileRequest {
+  string uri = 1;
+  string path = 2;
+  // where to start; past the end of the file reads nothing
+  uint32 offset = 3;
+  // how many bytes to read at most; 0 reads to the end of the file
+  uint32 length = 4;
+}
+message RemexReadFileResponse {
+  string uri = 1;
+  string path = 2;
+  // the file's size, in the first response
+  uint32 size = 3;
+  // where data starts in the file
+  uint32 offset = 4;
+  bytes data = 5;
+}
+
+// The first WriteFile request names the file with path and the fields after it; the rest carry only
+// data, in order. data in the first request is written too.
+message RemexWriteFileRequest {
+  string uri = 1;
+  string path = 2;
+  RemexWriteMode mode = 3;
+  // where in the file to write; not past its end
+  uint32 offset = 4;
+  // how many bytes the requests' data will add up to
+  uint32 size = 5;
+  // write a temporary file in the same folder and rename it over path once all is written (and, with
+  // verify, checked), so path never holds a partial file. Needs mode RemexWriteCreateNew or
+  // RemexWriteTruncate and offset 0.
+  bool atomic = 6;
+  // check the written range against a CRC-32 the device computes; a mismatch fails with DATA_LOSS
+  bool verify = 7;
+  bytes data = 8;
+}
+message RemexWriteFileResponse {
+  string uri = 1;
+  string path = 2;
+  // bytes the device has written to the card so far
+  uint32 written = 3;
+  // set in the last response, which also has the file's size and the CRC-32 of the data written
+  bool done = 4;
+  uint32 fileSize = 5;
+  uint32 crc32 = 6;
+  // the device's CRC-32 of the written range matched (with verify)
+  bool verified = 7;
+}
+
+message RemexTruncateFileRequest {
+  string uri = 1;
+  string path = 2;
+  // the new size; not more than the current one
+  uint32 size = 3;
+}
+message RemexTruncateFileResponse {
+  string uri = 1;
+  string path = 2;
+}
+
+message RemexFileCRC32Request {
+  string uri = 1;
+  string path = 2;
+  uint32 offset = 3;
+  // how many bytes; 0 means to the end of the file. A range past the end fails with OUT_OF_RANGE.
+  uint32 length = 4;
+}
+message RemexFileCRC32Response {
+  string uri = 1;
+  string path = 2;
+  uint32 crc32 = 3;
+  // the bytes the CRC covers
+  uint32 length = 4;
 }

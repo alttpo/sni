@@ -7,6 +7,7 @@ import (
 	"github.com/alttpo/snes-devices/drivers/fxpakpro"
 	"github.com/alttpo/snes-devices/drivers/luabridge"
 	"github.com/alttpo/snes-devices/drivers/mock"
+	"github.com/alttpo/snes-devices/drivers/remex"
 	"github.com/alttpo/snes-devices/drivers/retroarch"
 	"github.com/postfinance/single"
 	"log"
@@ -91,6 +92,7 @@ func main() {
 
 	// explicitly initialize all the drivers:
 	fxpakpro.DriverInit()
+	remex.DriverInit()
 	emunwa.DriverInit()
 	luabridge.DriverInit()
 	retroarch.DriverInit()
