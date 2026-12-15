@@ -674,7 +674,7 @@ message WriteFileRequest {
   // uri, path, offset, size, truncate, atomic and verify are read from the first request only
   string uri = 1;
   string path = 2;
-  // where in the file to write; not past its end. A missing file is created.
+  // where in the file to write: at most its current size (equal to it appends). A missing file is created.
   uint32 offset = 3;
   // how many bytes the requests' data will add up to
   uint32 size = 4;
