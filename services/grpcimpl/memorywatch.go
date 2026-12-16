@@ -15,8 +15,8 @@ func invalidArgument(format string, a ...any) error {
 	return status.Error(codes.InvalidArgument, fmt.Sprintf(format, a...))
 }
 
-// capableDevice resolves uri to a device whose driver has capability.
-func capableDevice(uri string, capability sni.DeviceCapability) (devices.AutoCloseableDevice, error) {
+// capableDevice resolves uri to a device whose driver has the capabilities.
+func capableDevice(uri string, capabilities ...sni.DeviceCapability) (devices.AutoCloseableDevice, error) {
 	u, err := url.Parse(uri)
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -25,7 +25,7 @@ func capableDevice(uri string, capability sni.DeviceCapability) (devices.AutoClo
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	if _, err := driver.HasCapabilities(capability); err != nil {
+	if _, err := driver.HasCapabilities(capabilities...); err != nil {
 		return nil, status.Error(codes.Unimplemented, err.Error())
 	}
 	return device, nil

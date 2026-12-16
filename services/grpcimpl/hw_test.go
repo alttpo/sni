@@ -64,7 +64,11 @@ func TestHW(t *testing.T) {
 	if rsp, err = devs.ListDevices(ctx, &sni.DevicesRequest{Kinds: []string{"fxpakpro"}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []sni.DeviceCapability{sni.DeviceCapability_WatchMemory, sni.DeviceCapability_SRAMControl, sni.DeviceCapability_FilesystemExt} {
+	for _, c := range []sni.DeviceCapability{sni.DeviceCapability_WatchMemory, sni.DeviceCapability_SRAMControl,
+		sni.DeviceCapability_StatFile, sni.DeviceCapability_StatFileFreeSpace, sni.DeviceCapability_MoveFile,
+		sni.DeviceCapability_SetFileInfo, sni.DeviceCapability_TruncateFile, sni.DeviceCapability_FileCRC32,
+		sni.DeviceCapability_FileCRC32Length, sni.DeviceCapability_ReadFile, sni.DeviceCapability_ReadFileLength,
+		sni.DeviceCapability_WriteFile} {
 		if !slices.Contains(rsp.Devices[0].Capabilities, c) {
 			t.Fatalf("lacks %v: %v", c, rsp.Devices[0].Capabilities)
 		}
@@ -333,13 +337,13 @@ func hwFiles(t *testing.T, uri string) {
 	}
 	t.Logf("card: %d clusters of %d B, %d free", st.TotalClusters, st.ClusterBytes, st.FreeClusters)
 	start = time.Now()
-	crc, err := fs.FileCRC32(ctx, &sni.FileCRC32Request{Uri: uri, Path: dir + "/rom.sfc"})
-	if err != nil || crc.Crc32 != crc32.ChecksumIEEE(data) || crc.Length != uint32(len(data)) {
+	crc, err := fs.FileCRC32(ctx, &sni.FileCRC32Request{Uri: uri, Files: []*sni.FileCRC32File{{Path: dir + "/rom.sfc"}}})
+	if err != nil || crc.Results[0].Crc32 != crc32.ChecksumIEEE(data) || crc.Results[0].Length != uint32(len(data)) {
 		t.Fatalf("%v %v", crc, err)
 	}
 	t.Logf("FileCRC32 of 1 MiB: %v", time.Since(start))
-	crc, err = fs.FileCRC32(ctx, &sni.FileCRC32Request{Uri: uri, Path: dir + "/rom.sfc", Offset: 1000, Length: 100_000})
-	if err != nil || crc.Crc32 != crc32.ChecksumIEEE(data[1000:101_000]) || crc.Length != 100_000 {
+	crc, err = fs.FileCRC32(ctx, &sni.FileCRC32Request{Uri: uri, Files: []*sni.FileCRC32File{{Path: dir + "/rom.sfc", Offset: 1000, Length: 100_000}}})
+	if err != nil || crc.Results[0].Crc32 != crc32.ChecksumIEEE(data[1000:101_000]) || crc.Results[0].Length != 100_000 {
 		t.Fatalf("%v %v", crc, err)
 	}
 
@@ -387,8 +391,12 @@ func hwFiles(t *testing.T, uri string) {
 	if err != nil || st.Size != 10 || st.Fdate != 0x5A21 || st.Ftime != 0x1234 {
 		t.Fatalf("%v %v", st, err)
 	}
-	_, err = fs.FileCRC32(ctx, &sni.FileCRC32Request{Uri: uri, Path: dir + "/b.sfc", Offset: 5, Length: 10})
-	wantStatus(t, "FileCRC32 past the end", err, codes.OutOfRange)
+	crc, err = fs.FileCRC32(ctx, &sni.FileCRC32Request{Uri: uri, Files: []*sni.FileCRC32File{
+		{Path: dir + "/b.sfc", Offset: 5, Length: 10}, {Path: dir + "/b.sfc", Offset: 11}, {Path: dir + "/nope"}}})
+	if err != nil || crc.Results[0].Length != 5 || crc.Results[1].Status != sni.FileCRC32Status_FileCRC32StatusReadError ||
+		crc.Results[2].Status != sni.FileCRC32Status_FileCRC32StatusNotFound {
+		t.Fatalf("FileCRC32 past the end: %v %v", crc, err)
+	}
 	_, err = fs.StatFile(ctx, &sni.StatFileRequest{Uri: uri, Path: dir + "/nope"})
 	wantStatus(t, "StatFile of a missing file", err, codes.NotFound)
 }

@@ -122,7 +122,11 @@ func TestExt_listed(t *testing.T) {
 	}
 	for _, d := range rsp.Devices {
 		if d.Uri == simURI {
-			for _, c := range []sni.DeviceCapability{sni.DeviceCapability_WatchMemory, sni.DeviceCapability_SRAMControl, sni.DeviceCapability_FilesystemExt} {
+			for _, c := range []sni.DeviceCapability{sni.DeviceCapability_WatchMemory, sni.DeviceCapability_SRAMControl,
+				sni.DeviceCapability_StatFile, sni.DeviceCapability_StatFileFreeSpace, sni.DeviceCapability_MoveFile,
+				sni.DeviceCapability_SetFileInfo, sni.DeviceCapability_TruncateFile, sni.DeviceCapability_FileCRC32,
+				sni.DeviceCapability_FileCRC32Length, sni.DeviceCapability_ReadFile, sni.DeviceCapability_ReadFileLength,
+				sni.DeviceCapability_WriteFile} {
 				if !slices.Contains(d.Capabilities, c) {
 					t.Fatalf("%s lacks %v: %v", d.Uri, c, d.Capabilities)
 				}
@@ -325,10 +329,24 @@ func TestExt_files(t *testing.T) {
 	if err != nil || st.Size != uint32(len(data)) || st.TotalClusters == 0 {
 		t.Fatalf("%v %v", st, err)
 	}
-	crc, err := fs.FileCRC32(ctx, &sni.FileCRC32Request{Uri: simURI, Path: dir+"/rom.sfc", Offset: 1000, Length: 100_000})
-	if err != nil || crc.Crc32 != crc32.ChecksumIEEE(data[1000:101_000]) || crc.Length != 100_000 {
+	crc, err := fs.FileCRC32(ctx, &sni.FileCRC32Request{Uri: simURI, Files: []*sni.FileCRC32File{
+		{Path: dir + "/rom.sfc", Offset: 1000, Length: 100_000}, {Path: dir + "/rom.sfc"}, {Path: dir + "/nope"}}})
+	if err != nil || len(crc.Results) != 3 {
 		t.Fatalf("%v %v", crc, err)
 	}
+	if r := crc.Results[0]; r.Status != sni.FileCRC32Status_FileCRC32StatusOK || r.Crc32 != crc32.ChecksumIEEE(data[1000:101_000]) ||
+		r.Offset != 1000 || r.Length != 100_000 || r.Size != uint32(len(data)) || r.Path != dir+"/rom.sfc" {
+		t.Fatalf("%v", r)
+	}
+	if r := crc.Results[1]; r.Crc32 != crc32.ChecksumIEEE(data) || r.Length != uint32(len(data)) {
+		t.Fatalf("%v", r)
+	}
+	if r := crc.Results[2]; r.Status != sni.FileCRC32Status_FileCRC32StatusNotFound {
+		t.Fatalf("%v", r)
+	}
+	// the simulator, like this firmware, has no quick keys
+	_, err = fs.FileCRC32(ctx, &sni.FileCRC32Request{Uri: simURI, Mode: sni.FileCRC32Mode_FileCRC32ModeKey, Files: []*sni.FileCRC32File{{Path: dir + "/rom.sfc"}}})
+	wantStatus(t, "FileCRC32 key mode", err, codes.Unimplemented)
 
 	rs, err := fs.ReadFile(ctx, &sni.ReadFileRequest{Uri: simURI, Path: dir+"/rom.sfc", Offset: 5, Length: 100_000})
 	if err != nil {
@@ -370,6 +388,11 @@ func TestExt_files(t *testing.T) {
 	if fdate, ftime, _, ok := sim.Stat(dir+".sfc"); !ok || fdate != 0x5A21 || ftime != 0x1234 {
 		t.Fatalf("%04x %04x %v", fdate, ftime, ok)
 	}
-	_, err = fs.FileCRC32(ctx, &sni.FileCRC32Request{Uri: simURI, Path: dir+".sfc", Offset: 5, Length: 10})
-	wantStatus(t, "FileCRC32 past the end", err, codes.OutOfRange)
+	// a range past the end stops there; an offset past it is a read error
+	crc, err = fs.FileCRC32(ctx, &sni.FileCRC32Request{Uri: simURI, Files: []*sni.FileCRC32File{
+		{Path: dir + ".sfc", Offset: 5, Length: 10}, {Path: dir + ".sfc", Offset: 11}}})
+	if err != nil || crc.Results[0].Length != 5 || crc.Results[0].Crc32 != crc32.ChecksumIEEE(data[5:10]) ||
+		crc.Results[1].Status != sni.FileCRC32Status_FileCRC32StatusReadError {
+		t.Fatalf("%v %v", crc, err)
+	}
 }

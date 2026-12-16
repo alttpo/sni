@@ -209,7 +209,7 @@ SNI offers four primary gRPC services:
 and, for devices with the matching capability, three more:
 * `DeviceMemoryWatch` (`WatchMemory`)
 * `DeviceSRAM` (`SRAMControl`)
-* `DeviceFilesystemExt` (`FilesystemExt`)
+* `DeviceFilesystemExt` (one capability per method or option, `StatFile` to `WriteFile`)
 
 Let's start with the [Devices](#devices) service as it serves as the main entry
 point to SNI.
@@ -361,8 +361,24 @@ enum DeviceCapability {
   WatchMemory = 30;
   // DeviceSRAM
   SRAMControl = 31;
-  // DeviceFilesystemExt
-  FilesystemExt = 32;
+  // DeviceFilesystemExt, one capability per feature (see each method's comment):
+  StatFile = 32;
+  // StatFile with freeSpace
+  StatFileFreeSpace = 33;
+  MoveFile = 34;
+  SetFileInfo = 35;
+  TruncateFile = 36;
+  // FileCRC32 of whole files, or from an offset to the end
+  FileCRC32 = 37;
+  // FileCRC32 with a non-zero length
+  FileCRC32Length = 38;
+  // FileCRC32 with mode FileCRC32ModeKey
+  FileCRC32Key = 39;
+  // ReadFile from an offset to the end of the file
+  ReadFile = 40;
+  // ReadFile with a non-zero length
+  ReadFileLength = 41;
+  WriteFile = 42;
 }
 ```
 
@@ -637,12 +653,30 @@ SNI closes the device.
 
 ### DeviceFilesystemExt
 
-Available with the `FilesystemExt` capability: `StatFile` (with the card's free
-space), `MoveFile` (into another folder, optionally replacing a file),
-`SetFileInfo`, `TruncateFile`, `FileCRC32` (computed on the device), and streamed
-`ReadFile` and `WriteFile` of a whole file or a range. `WriteFile` can truncate,
-write atomically (to a temporary file moved into place once complete) and verify
-the result against the device's CRC-32.
+More file operations. A device can have any of them, because firmware can
+implement only part of the USB protocol extensions (sd2snes+, for example, has
+only the CRC and file offsets), so each needs its own capability:
+
+| Method | Capability | Option and the capability it also needs |
+|---|---|---|
+| `StatFile` | `StatFile` | `freeSpace`: `StatFileFreeSpace` |
+| `MoveFile` (into another folder, optionally replacing a file) | `MoveFile` | |
+| `SetFileInfo` | `SetFileInfo` | |
+| `TruncateFile` | `TruncateFile` | |
+| `FileCRC32` (computed on the device) | `FileCRC32` | a file with a `length`: `FileCRC32Length`; mode `FileCRC32ModeKey`: `FileCRC32Key` |
+| `ReadFile` (streamed, from an offset) | `ReadFile` | `length`: `ReadFileLength` |
+| `WriteFile` (streamed, at an offset) | `WriteFile` | `truncate`: `StatFile` and `TruncateFile`; `atomic`: `MoveFile`; `verify`: `FileCRC32Length` |
+
+Without the capability a method fails with `UNIMPLEMENTED`. `WriteFile` can
+truncate, write atomically (to a temporary file moved into place once complete)
+and verify the result against the device's CRC-32.
+
+`FileCRC32` takes any number of files and returns one result per file, in order:
+a status (hashed, not found, or read error), the file's size, and the CRC-32 of
+the range hashed. A file's range is `length` bytes at most from `offset`
+(`length` 0 = to the end); a range that runs past the end stops there. Mode
+`FileCRC32ModeKey` returns instead each ROM file's quick key as sd2snes+ computes
+it, with the header it left out.
 
 ## gRPC Deadlines and Cancellation
 

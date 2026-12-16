@@ -98,30 +98,40 @@ service DeviceSRAM {
   rpc SyncSRAM(SyncSRAMRequest) returns (SyncSRAMResponse) {}
 }
 
-// More file operations on the device's SD card. Only available if DeviceCapability FilesystemExt is
-// present.
+// More file operations on the device's SD card. A device can have any of them: each method, and some
+// of their options, needs its own DeviceCapability, named in its comment. Without it the method fails
+// with UNIMPLEMENTED.
 service DeviceFilesystemExt {
-  // Describe a file or folder, and with freeSpace also the card's size and free space (which can take
-  // several seconds the first time after the card is mounted).
+  // Describe a file or folder (capability StatFile), and with freeSpace also the card's size and free
+  // space (capability StatFileFreeSpace; this can take several seconds the first time after the card
+  // is mounted).
   rpc StatFile(StatFileRequest) returns (StatFileResponse) {}
 
   // Move or rename a file or folder; the destination may be in another folder, which must exist.
+  // Capability MoveFile.
   rpc MoveFile(MoveFileRequest) returns (MoveFileResponse) {}
 
-  // Set a file's or folder's modification time and attributes.
+  // Set a file's or folder's modification time and attributes. Capability SetFileInfo.
   rpc SetFileInfo(SetFileInfoRequest) returns (SetFileInfoResponse) {}
 
-  // Shorten a file.
+  // Shorten a file. Capability TruncateFile.
   rpc TruncateFile(TruncateFileRequest) returns (TruncateFileResponse) {}
 
-  // Compute on the device the CRC-32 (as zlib's crc32) of a file, or of a range of it.
+  // Compute on the device the sizes and CRC-32s (as zlib's crc32) of files, or of ranges of them, so
+  // that a client can tell which files the card already has, or check an upload, without reading them
+  // back. Capability FileCRC32; a file with a non-zero length also needs FileCRC32Length, and mode
+  // FileCRC32ModeKey needs FileCRC32Key. A file that cannot be hashed gets a status in its result;
+  // the call itself fails only for bad arguments or a device problem.
   rpc FileCRC32(FileCRC32Request) returns (FileCRC32Response) {}
 
-  // Read a file, or a range of it, streamed: the first response carries the file's size.
+  // Read a file, or a range of it, streamed: the first response carries the file's size. Capability
+  // ReadFile; a non-zero length also needs ReadFileLength.
   rpc ReadFile(ReadFileRequest) returns (stream ReadFileResponse) {}
 
   // Write a file, or a range of it, streamed: the first request names the file, and all requests carry
   // the data in order. SNI responds as the data is sent to the device, and finally with done set.
+  // Capability WriteFile; truncate also needs StatFile and TruncateFile, atomic needs MoveFile, and
+  // verify needs FileCRC32Length.
   rpc WriteFile(stream WriteFileRequest) returns (stream WriteFileResponse) {}
 }
 
@@ -186,8 +196,24 @@ enum DeviceCapability {
   WatchMemory = 30;
   // DeviceSRAM
   SRAMControl = 31;
-  // DeviceFilesystemExt
-  FilesystemExt = 32;
+  // DeviceFilesystemExt, one capability per feature (see each method's comment):
+  StatFile = 32;
+  // StatFile with freeSpace
+  StatFileFreeSpace = 33;
+  MoveFile = 34;
+  SetFileInfo = 35;
+  TruncateFile = 36;
+  // FileCRC32 of whole files, or from an offset to the end
+  FileCRC32 = 37;
+  // FileCRC32 with a non-zero length
+  FileCRC32Length = 38;
+  // FileCRC32 with mode FileCRC32ModeKey
+  FileCRC32Key = 39;
+  // ReadFile from an offset to the end of the file
+  ReadFile = 40;
+  // ReadFile with a non-zero length
+  ReadFileLength = 41;
+  WriteFile = 42;
 }
 
 // SRAM auto-save override for DeviceSRAM.SetSRAMAutoSave
@@ -196,6 +222,37 @@ enum SRAMAutoSaveMode {
   SRAMAutoSaveFollowConfig = 0;
   SRAMAutoSaveDisable = 1;
   SRAMAutoSaveEnable = 2;
+}
+
+// what DeviceFilesystemExt.FileCRC32 computes
+enum FileCRC32Mode {
+  // the CRC-32 of each file's range
+  FileCRC32ModeFile = 0;
+  // each file's quick key, as sd2snes+ computes it to identify ROM files: the CRC-32 of the first
+  // 64 KiB of the file's body together with the 64 KiB at 128 KiB into it, each cut at the body's end.
+  // The body is the file without its header (see FileCRC32Header). Files must have offset and length 0.
+  FileCRC32ModeKey = 1;
+}
+
+// the outcome for one file of DeviceFilesystemExt.FileCRC32
+enum FileCRC32Status {
+  FileCRC32StatusOK = 0;
+  // the file could not be opened: it is missing, is a folder, or its path is not absolute or not a
+  // name the card can hold
+  FileCRC32StatusNotFound = 1;
+  // a read failed, or offset is past the end of the file
+  FileCRC32StatusReadError = 2;
+}
+
+// the header that FileCRC32ModeKey leaves out of a file's body
+enum FileCRC32Header {
+  FileCRC32HeaderNone = 0;
+  // 512 bytes, in a file whose size modulo 1024 is 512
+  FileCRC32HeaderCopier = 1;
+  // 16 bytes: a .nes file starting with "NES" $1A, or an .fds file starting with "FDS" $1A
+  FileCRC32Header16 = 2;
+  // the container around the ROM image in an .sfrom file
+  FileCRC32HeaderSFROM = 3;
 }
 
 // fields to query from DeviceInfo.FetchFields
@@ -639,17 +696,37 @@ message TruncateFileResponse {
 
 message FileCRC32Request {
   string uri = 1;
-  string path = 2;
-  uint32 offset = 3;
-  // how many bytes; 0 means to the end of the file. A range past the end fails with OUT_OF_RANGE.
-  uint32 length = 4;
+  FileCRC32Mode mode = 2;
+  // the files, any number; SNI sends them to the device in batches
+  repeated FileCRC32File files = 3;
+}
+message FileCRC32File {
+  // absolute, as "/sd2snes/m3nu.bin"
+  string path = 1;
+  // where to start hashing
+  uint32 offset = 2;
+  // how many bytes to hash at most; 0 means to the end of the file. A range that runs past the end
+  // stops there.
+  uint32 length = 3;
 }
 message FileCRC32Response {
   string uri = 1;
-  string path = 2;
-  uint32 crc32 = 3;
-  // the bytes the CRC covers
-  uint32 length = 4;
+  FileCRC32Mode mode = 2;
+  // one per file of the request, in the same order
+  repeated FileCRC32Result results = 3;
+}
+message FileCRC32Result {
+  string path = 1;
+  FileCRC32Status status = 2;
+  // the rest is set with FileCRC32StatusOK only:
+  // the file's size; with FileCRC32ModeKey, its body's size
+  uint32 size = 3;
+  // FileCRC32ModeFile: where hashing started, and how many bytes it covered
+  uint32 offset = 4;
+  uint32 length = 5;
+  uint32 crc32 = 6;
+  // FileCRC32ModeKey: the header left out of the body
+  FileCRC32Header header = 7;
 }
 
 message ReadFileRequest {

@@ -14,12 +14,12 @@ type DeviceFilesystemExtService struct {
 	sni.UnimplementedDeviceFilesystemExtServer
 }
 
-func fsExtDevice(uri string) (devices.AutoCloseableDevice, error) {
-	return capableDevice(uri, sni.DeviceCapability_FilesystemExt)
-}
-
 func (s *DeviceFilesystemExtService) StatFile(ctx context.Context, request *sni.StatFileRequest) (*sni.StatFileResponse, error) {
-	device, err := fsExtDevice(request.GetUri())
+	need := []sni.DeviceCapability{sni.DeviceCapability_StatFile}
+	if request.GetFreeSpace() {
+		need = append(need, sni.DeviceCapability_StatFileFreeSpace)
+	}
+	device, err := capableDevice(request.GetUri(), need...)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +41,7 @@ func (s *DeviceFilesystemExtService) StatFile(ctx context.Context, request *sni.
 }
 
 func (s *DeviceFilesystemExtService) MoveFile(ctx context.Context, request *sni.MoveFileRequest) (*sni.MoveFileResponse, error) {
-	device, err := fsExtDevice(request.GetUri())
+	device, err := capableDevice(request.GetUri(), sni.DeviceCapability_MoveFile)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +52,7 @@ func (s *DeviceFilesystemExtService) MoveFile(ctx context.Context, request *sni.
 }
 
 func (s *DeviceFilesystemExtService) SetFileInfo(ctx context.Context, request *sni.SetFileInfoRequest) (*sni.SetFileInfoResponse, error) {
-	device, err := fsExtDevice(request.GetUri())
+	device, err := capableDevice(request.GetUri(), sni.DeviceCapability_SetFileInfo)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +77,7 @@ func (s *DeviceFilesystemExtService) SetFileInfo(ctx context.Context, request *s
 }
 
 func (s *DeviceFilesystemExtService) TruncateFile(ctx context.Context, request *sni.TruncateFileRequest) (*sni.TruncateFileResponse, error) {
-	device, err := fsExtDevice(request.GetUri())
+	device, err := capableDevice(request.GetUri(), sni.DeviceCapability_TruncateFile)
 	if err != nil {
 		return nil, err
 	}
@@ -88,15 +88,44 @@ func (s *DeviceFilesystemExtService) TruncateFile(ctx context.Context, request *
 }
 
 func (s *DeviceFilesystemExtService) FileCRC32(ctx context.Context, request *sni.FileCRC32Request) (*sni.FileCRC32Response, error) {
-	device, err := fsExtDevice(request.GetUri())
+	need := []sni.DeviceCapability{sni.DeviceCapability_FileCRC32}
+	switch request.GetMode() {
+	case sni.FileCRC32Mode_FileCRC32ModeFile:
+	case sni.FileCRC32Mode_FileCRC32ModeKey:
+		need = append(need, sni.DeviceCapability_FileCRC32Key)
+	default:
+		return nil, invalidArgument("crc32: unknown mode %v", request.GetMode())
+	}
+	files := make([]devices.FileCRC32File, len(request.GetFiles()))
+	ranged := false
+	for i, f := range request.GetFiles() {
+		files[i] = devices.FileCRC32File{Path: f.GetPath(), Offset: f.GetOffset(), Length: f.GetLength()}
+		ranged = ranged || f.GetLength() != 0
+	}
+	if ranged {
+		need = append(need, sni.DeviceCapability_FileCRC32Length)
+	}
+	device, err := capableDevice(request.GetUri(), need...)
 	if err != nil {
 		return nil, err
 	}
-	crc, n, err := device.FileCRC32(ctx, request.GetPath(), request.GetOffset(), request.GetLength())
+	res, err := device.FileCRC32(ctx, request.GetMode(), files)
 	if err != nil {
 		return nil, grpcError(err)
 	}
-	return &sni.FileCRC32Response{Uri: request.GetUri(), Path: request.GetPath(), Crc32: crc, Length: n}, nil
+	rsp := &sni.FileCRC32Response{Uri: request.GetUri(), Mode: request.GetMode(), Results: make([]*sni.FileCRC32Result, len(res))}
+	for i, r := range res {
+		rsp.Results[i] = &sni.FileCRC32Result{
+			Path:   files[i].Path,
+			Status: r.Status,
+			Size:   r.Size,
+			Offset: r.Offset,
+			Length: r.Length,
+			Crc32:  r.CRC32,
+			Header: r.Header,
+		}
+	}
+	return rsp, nil
 }
 
 // readFileChunk is the most data per ReadFile response.
@@ -151,7 +180,11 @@ func (r *readFileSender) flush() error {
 }
 
 func (s *DeviceFilesystemExtService) ReadFile(request *sni.ReadFileRequest, stream sni.DeviceFilesystemExt_ReadFileServer) error {
-	device, err := fsExtDevice(request.GetUri())
+	need := []sni.DeviceCapability{sni.DeviceCapability_ReadFile}
+	if request.GetLength() != 0 {
+		need = append(need, sni.DeviceCapability_ReadFileLength)
+	}
+	device, err := capableDevice(request.GetUri(), need...)
 	if err != nil {
 		return err
 	}
@@ -213,7 +246,17 @@ func (s *DeviceFilesystemExtService) WriteFile(stream sni.DeviceFilesystemExt_Wr
 	if err != nil {
 		return err
 	}
-	device, err := fsExtDevice(first.GetUri())
+	need := []sni.DeviceCapability{sni.DeviceCapability_WriteFile}
+	if first.GetTruncate() {
+		need = append(need, sni.DeviceCapability_StatFile, sni.DeviceCapability_TruncateFile)
+	}
+	if first.GetAtomic() {
+		need = append(need, sni.DeviceCapability_MoveFile)
+	}
+	if first.GetVerify() {
+		need = append(need, sni.DeviceCapability_FileCRC32Length)
+	}
+	device, err := capableDevice(first.GetUri(), need...)
 	if err != nil {
 		return err
 	}
