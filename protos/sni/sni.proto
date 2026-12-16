@@ -214,6 +214,16 @@ enum DeviceCapability {
   // ReadFile with a non-zero length
   ReadFileLength = 41;
   WriteFile = 42;
+
+  // ReadDirectory entries carry more than name and type, one capability per field of DirEntry:
+  // ReadDirectory entries have size
+  ReadDirectoryFileSize = 43;
+  // ReadDirectory entries have fatDate
+  ReadDirectoryFileDate = 44;
+  // ReadDirectory entries have fatTime
+  ReadDirectoryFileTime = 45;
+  // ReadDirectory entries have fatAttributes
+  ReadDirectoryFileAttributes = 46;
 }
 
 // SRAM auto-save override for DeviceSRAM.SetSRAMAutoSave
@@ -451,6 +461,21 @@ enum DirEntryType {
 message DirEntry {
   string name = 1;
   DirEntryType type = 2;
+  // Each field below is set only when the device has the DeviceCapability named in its comment; a
+  // client must check presence, as older servers and devices leave them all unset.
+
+  // the file's size in bytes; 0 for a directory. ReadDirectoryFileSize.
+  optional uint32 size = 3;
+  // the date the entry was last modified, in FAT format: bits 15-9 the year since 1980, bits 8-5 the
+  // month (1-12), bits 4-0 the day (1-31). It is the device's local time, with no time zone.
+  // ReadDirectoryFileDate.
+  optional uint32 fatDate = 4;
+  // the time of day the entry was last modified, in FAT format: bits 15-11 the hour (0-23), bits 10-5
+  // the minute (0-59), bits 4-0 the second divided by 2 (0-29). ReadDirectoryFileTime.
+  optional uint32 fatTime = 5;
+  // the entry's FAT attribute bits: $01 read-only, $02 hidden, $04 system, $10 directory, $20
+  // archive. ReadDirectoryFileAttributes.
+  optional uint32 fatAttributes = 6;
 }
 
 message ReadDirectoryResponse {
@@ -641,12 +666,12 @@ message StatFileResponse {
   // size in bytes; 0 for a folder
   uint32 size = 3;
   // FAT date and time of the last modification, local time.
-  // fdate: bits 15-9 year - 1980, 8-5 month, 4-0 day; ftime: bits 15-11 hour, 10-5 minute,
+  // fatDate: bits 15-9 year - 1980, 8-5 month, 4-0 day; fatTime: bits 15-11 hour, 10-5 minute,
   // 4-0 second / 2.
-  uint32 fdate = 4;
-  uint32 ftime = 5;
+  uint32 fatDate = 4;
+  uint32 fatTime = 5;
   // FAT attributes: $01 read-only, $02 hidden, $04 system, $10 folder, $20 archive
-  uint32 attr = 6;
+  uint32 fatAttributes = 6;
   // with freeSpace:
   uint32 clusterBytes = 7;
   uint32 totalClusters = 8;
@@ -670,13 +695,13 @@ message MoveFileResponse {
 message SetFileInfoRequest {
   string uri = 1;
   string path = 2;
-  // set the modification time to fdate and ftime (as in StatFileResponse)
+  // set the modification time to fatDate and fatTime (as in StatFileResponse)
   bool setTime = 3;
-  uint32 fdate = 4;
-  uint32 ftime = 5;
-  // set the attributes attrMask selects ($01, $02, $04, $20) to their values in attr
-  uint32 attr = 6;
-  uint32 attrMask = 7;
+  uint32 fatDate = 4;
+  uint32 fatTime = 5;
+  // set the attributes fatAttributesMask selects ($01, $02, $04, $20) to their values in fatAttributes
+  uint32 fatAttributes = 6;
+  uint32 fatAttributesMask = 7;
 }
 message SetFileInfoResponse {
   string uri = 1;

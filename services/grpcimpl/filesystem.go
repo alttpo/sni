@@ -47,10 +47,8 @@ func (d *DeviceFilesystem) ReadDirectory(ctx context.Context, request *sni.ReadD
 		Entries: make([]*sni.DirEntry, len(files)),
 	}
 	for i, file := range files {
-		grsp.Entries[i] = &sni.DirEntry{
-			Name: file.Name,
-			Type: file.Type,
-		}
+		// the device leaves out fields it does not have the capability for
+		grsp.Entries[i] = file.Proto()
 	}
 	return
 }

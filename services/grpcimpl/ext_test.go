@@ -49,6 +49,8 @@ func TestMain(m *testing.M) {
 		log.Fatal(err)
 	}
 	simURI = "fxpaktcp://" + sim.Addr()
+	// firmware v1.12.0's LS file info
+	sim.Version, sim.LSFileInfo = "1.12.0", true
 
 	// the simulated SNES: each frame rewrites the data, then bumps the counter
 	sim.SetCounter(0xF50000)
@@ -126,7 +128,9 @@ func TestExt_listed(t *testing.T) {
 				sni.DeviceCapability_StatFile, sni.DeviceCapability_StatFileFreeSpace, sni.DeviceCapability_MoveFile,
 				sni.DeviceCapability_SetFileInfo, sni.DeviceCapability_TruncateFile, sni.DeviceCapability_FileCRC32,
 				sni.DeviceCapability_FileCRC32Length, sni.DeviceCapability_ReadFile, sni.DeviceCapability_ReadFileLength,
-				sni.DeviceCapability_WriteFile} {
+				sni.DeviceCapability_WriteFile, sni.DeviceCapability_ReadDirectoryFileSize,
+				sni.DeviceCapability_ReadDirectoryFileDate, sni.DeviceCapability_ReadDirectoryFileTime,
+				sni.DeviceCapability_ReadDirectoryFileAttributes} {
 				if !slices.Contains(d.Capabilities, c) {
 					t.Fatalf("%s lacks %v: %v", d.Uri, c, d.Capabilities)
 				}
@@ -135,6 +139,45 @@ func TestExt_listed(t *testing.T) {
 		}
 	}
 	t.Fatalf("%s not in %v", simURI, rsp.Devices)
+}
+
+func TestReadDirectory_fileInfo(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := sim.WriteFile("/lsinfo/a.bin", make([]byte, 12345)); err != nil {
+		t.Fatal(err)
+	}
+	if err := sim.WriteFile("/lsinfo/sub/b.bin", nil); err != nil {
+		t.Fatal(err)
+	}
+	rsp, err := sni.NewDeviceFilesystemClient(conn).ReadDirectory(ctx, &sni.ReadDirectoryRequest{Uri: simURI, Path: "/lsinfo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rsp.Entries) != 2 {
+		t.Fatalf("entries %v", rsp.Entries)
+	}
+	for _, e := range rsp.Entries {
+		if e.Size == nil || e.FatDate == nil || e.FatTime == nil || e.FatAttributes == nil {
+			t.Fatalf("%q: missing fields: %v", e.Name, e)
+		}
+		fdate, ftime, attr, _ := sim.Stat("/lsinfo/" + e.Name)
+		if e.GetFatDate() != uint32(fdate) || e.GetFatTime() != uint32(ftime) || e.GetFatAttributes() != uint32(attr) {
+			t.Errorf("%q: date/time/attr %v, want %04x/%04x/%02x", e.Name, e, fdate, ftime, attr)
+		}
+		switch e.Name {
+		case "a.bin":
+			if e.Type != sni.DirEntryType_File || e.GetSize() != 12345 {
+				t.Errorf("a.bin: %v", e)
+			}
+		case "sub":
+			if e.Type != sni.DirEntryType_Directory || e.GetSize() != 0 || e.GetFatAttributes()&0x10 == 0 {
+				t.Errorf("sub: %v", e)
+			}
+		default:
+			t.Errorf("unexpected entry %v", e)
+		}
+	}
 }
 
 func TestExt_WatchInfo(t *testing.T) {
@@ -313,7 +356,7 @@ func TestExt_files(t *testing.T) {
 		t.Fatalf("%v", last)
 	}
 	_ = w.CloseSend()
-	if got, _ := sim.ReadFile(dir+"/rom.sfc"); !bytes.Equal(got, data) {
+	if got, _ := sim.ReadFile(dir + "/rom.sfc"); !bytes.Equal(got, data) {
 		t.Fatal("contents differ")
 	}
 
@@ -325,7 +368,7 @@ func TestExt_files(t *testing.T) {
 	}
 	wcancel()
 
-	st, err := fs.StatFile(ctx, &sni.StatFileRequest{Uri: simURI, Path: dir+"/rom.sfc", FreeSpace: true})
+	st, err := fs.StatFile(ctx, &sni.StatFileRequest{Uri: simURI, Path: dir + "/rom.sfc", FreeSpace: true})
 	if err != nil || st.Size != uint32(len(data)) || st.TotalClusters == 0 {
 		t.Fatalf("%v %v", st, err)
 	}
@@ -348,7 +391,7 @@ func TestExt_files(t *testing.T) {
 	_, err = fs.FileCRC32(ctx, &sni.FileCRC32Request{Uri: simURI, Mode: sni.FileCRC32Mode_FileCRC32ModeKey, Files: []*sni.FileCRC32File{{Path: dir + "/rom.sfc"}}})
 	wantStatus(t, "FileCRC32 key mode", err, codes.Unimplemented)
 
-	rs, err := fs.ReadFile(ctx, &sni.ReadFileRequest{Uri: simURI, Path: dir+"/rom.sfc", Offset: 5, Length: 100_000})
+	rs, err := fs.ReadFile(ctx, &sni.ReadFileRequest{Uri: simURI, Path: dir + "/rom.sfc", Offset: 5, Length: 100_000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,18 +417,18 @@ func TestExt_files(t *testing.T) {
 		t.Fatalf("read %d bytes, size %d", len(got), size)
 	}
 
-	if _, err = fs.TruncateFile(ctx, &sni.TruncateFileRequest{Uri: simURI, Path: dir+"/rom.sfc", Size: 10}); err != nil {
+	if _, err = fs.TruncateFile(ctx, &sni.TruncateFileRequest{Uri: simURI, Path: dir + "/rom.sfc", Size: 10}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = fs.SetFileInfo(ctx, &sni.SetFileInfoRequest{Uri: simURI, Path: dir+"/rom.sfc", SetTime: true, Fdate: 0x5A21, Ftime: 0x1234}); err != nil {
+	if _, err = fs.SetFileInfo(ctx, &sni.SetFileInfoRequest{Uri: simURI, Path: dir + "/rom.sfc", SetTime: true, FatDate: 0x5A21, FatTime: 0x1234}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = fs.MoveFile(ctx, &sni.MoveFileRequest{Uri: simURI, Path: dir+"/rom.sfc", NewPath: dir+".sfc"}); err != nil {
+	if _, err = fs.MoveFile(ctx, &sni.MoveFileRequest{Uri: simURI, Path: dir + "/rom.sfc", NewPath: dir + ".sfc"}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = fs.StatFile(ctx, &sni.StatFileRequest{Uri: simURI, Path: dir+"/rom.sfc"})
+	_, err = fs.StatFile(ctx, &sni.StatFileRequest{Uri: simURI, Path: dir + "/rom.sfc"})
 	wantStatus(t, "StatFile of a moved file", err, codes.NotFound)
-	if fdate, ftime, _, ok := sim.Stat(dir+".sfc"); !ok || fdate != 0x5A21 || ftime != 0x1234 {
+	if fdate, ftime, _, ok := sim.Stat(dir + ".sfc"); !ok || fdate != 0x5A21 || ftime != 0x1234 {
 		t.Fatalf("%04x %04x %v", fdate, ftime, ok)
 	}
 	// a range past the end stops there; an offset past it is a read error

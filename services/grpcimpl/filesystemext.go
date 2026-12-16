@@ -31,9 +31,9 @@ func (s *DeviceFilesystemExtService) StatFile(ctx context.Context, request *sni.
 		Uri:           request.GetUri(),
 		Path:          request.GetPath(),
 		Size:          st.Size,
-		Fdate:         uint32(st.FDate),
-		Ftime:         uint32(st.FTime),
-		Attr:          uint32(st.Attr),
+		FatDate:       uint32(st.FatDate),
+		FatTime:       uint32(st.FatTime),
+		FatAttributes: uint32(st.FatAttributes),
 		ClusterBytes:  st.ClusterBytes,
 		TotalClusters: st.TotalClusters,
 		FreeClusters:  st.FreeClusters,
@@ -56,19 +56,19 @@ func (s *DeviceFilesystemExtService) SetFileInfo(ctx context.Context, request *s
 	if err != nil {
 		return nil, err
 	}
-	if request.GetFdate() > 0xFFFF || request.GetFtime() > 0xFFFF {
-		return nil, invalidArgument("fdate and ftime are 16-bit values")
+	if request.GetFatDate() > 0xFFFF || request.GetFatTime() > 0xFFFF {
+		return nil, invalidArgument("fatDate and fatTime are 16-bit values")
 	}
-	if request.GetAttrMask()&^0x27 != 0 {
-		return nil, invalidArgument("attrMask $%02X: only $01, $02, $04 and $20 can be set", request.GetAttrMask())
+	if request.GetFatAttributesMask()&^0x27 != 0 {
+		return nil, invalidArgument("fatAttributesMask $%02X: only $01, $02, $04 and $20 can be set", request.GetFatAttributesMask())
 	}
 	info := devices.SetFileInfo{
-		SetTime:  request.GetSetTime(),
-		FDate:    uint16(request.GetFdate()),
-		FTime:    uint16(request.GetFtime()),
-		SetAttr:  request.GetAttrMask() != 0,
-		Attr:     uint8(request.GetAttr()),
-		AttrMask: uint8(request.GetAttrMask()),
+		SetTime:           request.GetSetTime(),
+		FatDate:           uint16(request.GetFatDate()),
+		FatTime:           uint16(request.GetFatTime()),
+		SetAttr:           request.GetFatAttributesMask() != 0,
+		FatAttributes:     uint8(request.GetFatAttributes()),
+		FatAttributesMask: uint8(request.GetFatAttributesMask()),
 	}
 	if err = device.SetFileInfo(ctx, request.GetPath(), info); err != nil {
 		return nil, grpcError(err)

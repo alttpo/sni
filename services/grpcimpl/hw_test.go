@@ -374,7 +374,7 @@ func hwFiles(t *testing.T, uri string) {
 	if _, err = fs.TruncateFile(ctx, &sni.TruncateFileRequest{Uri: uri, Path: dir + "/rom.sfc", Size: 10}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = fs.SetFileInfo(ctx, &sni.SetFileInfoRequest{Uri: uri, Path: dir + "/rom.sfc", SetTime: true, Fdate: 0x5A21, Ftime: 0x1234}); err != nil {
+	if _, err = fs.SetFileInfo(ctx, &sni.SetFileInfoRequest{Uri: uri, Path: dir + "/rom.sfc", SetTime: true, FatDate: 0x5A21, FatTime: 0x1234}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = legacy.PutFile(ctx, &sni.PutFileRequest{Uri: uri, Path: dir + "/b.sfc", Data: []byte("abc")}); err != nil {
@@ -388,7 +388,7 @@ func hwFiles(t *testing.T, uri string) {
 	_, err = fs.StatFile(ctx, &sni.StatFileRequest{Uri: uri, Path: dir + "/rom.sfc"})
 	wantStatus(t, "StatFile of a moved file", err, codes.NotFound)
 	st, err = fs.StatFile(ctx, &sni.StatFileRequest{Uri: uri, Path: dir + "/b.sfc"})
-	if err != nil || st.Size != 10 || st.Fdate != 0x5A21 || st.Ftime != 0x1234 {
+	if err != nil || st.Size != 10 || st.FatDate != 0x5A21 || st.FatTime != 0x1234 {
 		t.Fatalf("%v %v", st, err)
 	}
 	crc, err = fs.FileCRC32(ctx, &sni.FileCRC32Request{Uri: uri, Files: []*sni.FileCRC32File{

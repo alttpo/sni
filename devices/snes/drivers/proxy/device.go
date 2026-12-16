@@ -250,10 +250,7 @@ func (d *Device) ReadDirectory(ctx context.Context, path string) ([]devices.DirE
 
 	entries := make([]devices.DirEntry, 0, len(resp.GetEntries()))
 	for _, entry := range resp.GetEntries() {
-		entries = append(entries, devices.DirEntry{
-			Name: entry.GetName(),
-			Type: entry.GetType(),
-		})
+		entries = append(entries, devices.DirEntryFromProto(entry))
 	}
 	return entries, nil
 }

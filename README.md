@@ -379,6 +379,16 @@ enum DeviceCapability {
   // ReadFile with a non-zero length
   ReadFileLength = 41;
   WriteFile = 42;
+
+  // ReadDirectory entries carry more than name and type, one capability per field of DirEntry:
+  // ReadDirectory entries have size
+  ReadDirectoryFileSize = 43;
+  // ReadDirectory entries have fatDate
+  ReadDirectoryFileDate = 44;
+  // ReadDirectory entries have fatTime
+  ReadDirectoryFileTime = 45;
+  // ReadDirectory entries have fatAttributes
+  ReadDirectoryFileAttributes = 46;
 }
 ```
 
@@ -650,6 +660,27 @@ Available with the `SRAMControl` capability. `SetSRAMAutoSave` turns the device'
 SRAM auto-save off or on for the running game, or back to its configuration;
 `SyncSRAM` writes the game's SRAM to its save file now. The override ends when
 SNI closes the device.
+
+### DeviceFilesystem
+
+`ReadDirectory` (capability `ReadDirectory`) lists a folder. Each `DirEntry` has a
+`name` and a `type` (file or directory). It can also carry more fields, each one only
+when the device has the capability for it:
+
+| Field | Capability | Meaning |
+|---|---|---|
+| `size` | `ReadDirectoryFileSize` | file size in bytes; 0 for a directory |
+| `fatDate` | `ReadDirectoryFileDate` | date last modified, FAT format: bits 15-9 year - 1980, 8-5 month, 4-0 day |
+| `fatTime` | `ReadDirectoryFileTime` | time last modified, FAT format: bits 15-11 hour, 10-5 minute, 4-0 second / 2 |
+| `fatAttributes` | `ReadDirectoryFileAttributes` | FAT attribute bits: $01 read-only, $02 hidden, $04 system, $10 directory, $20 archive |
+
+The fields are proto3 `optional`, so check their presence: a device or SNI version
+without them leaves them unset, and clients built before they existed ignore them.
+Date and time are the device's local time, with no time zone.
+
+The FX Pak Pro has all four with firmware v1.12.0 or later, which SNI tells from the
+version the firmware reports (`FetchFields` `DeviceVersion`). Builds that report a
+version without a number, such as `SNAPSHOT`, are treated as older firmware.
 
 ### DeviceFilesystemExt
 
