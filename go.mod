@@ -6,7 +6,7 @@ toolchain go1.24.9
 
 require (
 	github.com/alttpo/observable v0.0.0-20210711210405-e5b91ea63352
-	github.com/alttpo/snes-devices v0.0.0-20261214214543-e6ef658cd2f5
+	github.com/alttpo/snes-devices v0.0.0-20261216052516-3f65e83bab7b
 	github.com/alttpo/systray v1.12.2
 	github.com/fsnotify/fsnotify v1.9.0
 	github.com/gobwas/ws v1.4.0

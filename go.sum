@@ -17,8 +17,8 @@ github.com/alttpo/observable v0.0.0-20210711210405-e5b91ea63352 h1:abCFCtEtXiAXh
 github.com/alttpo/observable v0.0.0-20210711210405-e5b91ea63352/go.mod h1:S2lExZ67QD0EYw5ie4PlFLwVDEXZzAtDrUbgRWqArRo=
 github.com/alttpo/snes v0.0.0-20261116181553-d91674793906 h1:ZuxNC5PXFkb6OksEbMf+USAMsxCmjTAMa1GwqD8/F+I=
 github.com/alttpo/snes v0.0.0-20261116181553-d91674793906/go.mod h1:hqcMbI1PDqZfNOwDdcGcsJPS5ca1nRhBIj9wwkMrS1c=
-github.com/alttpo/snes-devices v0.0.0-20261214214543-e6ef658cd2f5 h1:o9gwRdPmkcqKVNpWO+kpq0YUpRJBKguBmMTobs7znUA=
-github.com/alttpo/snes-devices v0.0.0-20261214214543-e6ef658cd2f5/go.mod h1:qqLAGElWBmskwjkBWAeLFDR1+EQfNNyNJdbwRn4oQRM=
+github.com/alttpo/snes-devices v0.0.0-20261216052516-3f65e83bab7b h1:oTKf0vD5YziDlTfywqGxvsQwfX3kfOMkLSW1VBTadrs=
+github.com/alttpo/snes-devices v0.0.0-20261216052516-3f65e83bab7b/go.mod h1:qqLAGElWBmskwjkBWAeLFDR1+EQfNNyNJdbwRn4oQRM=
 github.com/alttpo/systray v1.12.2 h1:2hC0LOOVBV5UGpf4/Q5NymfvBnwBgkZFF8bnGhmaxb8=
 github.com/alttpo/systray v1.12.2/go.mod h1:qyUixoZ5Sw+f35KESwGMfRWnb5LYJf8fO6kY6YvpCXQ=
 github.com/apache/thrift v0.12.0/go.mod h1:cp2SuWMxlEZw2r+iP2GNCdIi4C1qmUzdZFSVb+bacwQ=
