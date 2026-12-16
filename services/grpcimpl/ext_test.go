@@ -77,6 +77,7 @@ func TestMain(m *testing.M) {
 	srv := grpc.NewServer()
 	sni.RegisterDevicesServer(srv, &DevicesService{})
 	sni.RegisterDeviceMemoryServer(srv, &DeviceMemoryService{})
+	sni.RegisterDeviceInfoServer(srv, &DeviceInfoService{})
 	sni.RegisterDeviceFilesystemServer(srv, &DeviceFilesystem{})
 	sni.RegisterDeviceMemoryWatchServer(srv, &DeviceMemoryWatchService{})
 	sni.RegisterDeviceSRAMServer(srv, &DeviceSRAMService{})
