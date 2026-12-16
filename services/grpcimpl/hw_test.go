@@ -68,7 +68,9 @@ func TestHW(t *testing.T) {
 		sni.DeviceCapability_StatFile, sni.DeviceCapability_StatFileFreeSpace, sni.DeviceCapability_MoveFile,
 		sni.DeviceCapability_SetFileInfo, sni.DeviceCapability_TruncateFile, sni.DeviceCapability_FileCRC32,
 		sni.DeviceCapability_FileCRC32Length, sni.DeviceCapability_ReadFile, sni.DeviceCapability_ReadFileLength,
-		sni.DeviceCapability_WriteFile} {
+		sni.DeviceCapability_WriteFile, sni.DeviceCapability_ReadDirectoryFileSize,
+		sni.DeviceCapability_ReadDirectoryFileDate, sni.DeviceCapability_ReadDirectoryFileTime,
+		sni.DeviceCapability_ReadDirectoryFileAttributes} {
 		if !slices.Contains(rsp.Devices[0].Capabilities, c) {
 			t.Fatalf("lacks %v: %v", c, rsp.Devices[0].Capabilities)
 		}
@@ -390,6 +392,43 @@ func hwFiles(t *testing.T, uri string) {
 	st, err = fs.StatFile(ctx, &sni.StatFileRequest{Uri: uri, Path: dir + "/b.sfc"})
 	if err != nil || st.Size != 10 || st.FatDate != 0x5A21 || st.FatTime != 0x1234 {
 		t.Fatalf("%v %v", st, err)
+	}
+	// ReadDirectory's file info (firmware v1.12.0 LS flags) agrees with StatFile
+	if _, err = legacy.MakeDirectory(ctx, &sni.MakeDirectoryRequest{Uri: uri, Path: dir + "/sub"}); err != nil {
+		t.Fatal(err)
+	}
+	ls, err := legacy.ReadDirectory(ctx, &sni.ReadDirectoryRequest{Uri: uri, Path: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, e := range ls.Entries {
+		if e.Size == nil || e.FatDate == nil || e.FatTime == nil || e.FatAttributes == nil {
+			t.Fatalf("ReadDirectory %q: file info missing: %v", e.Name, e)
+		}
+		est, err := fs.StatFile(ctx, &sni.StatFileRequest{Uri: uri, Path: dir + "/" + e.Name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.GetSize() != est.Size || e.GetFatDate() != est.FatDate || e.GetFatTime() != est.FatTime ||
+			e.GetFatAttributes() != est.FatAttributes {
+			t.Fatalf("ReadDirectory %q = %v; StatFile %v", e.Name, e, est)
+		}
+		switch e.Name {
+		case "b.sfc":
+			seen++
+			if e.Type != sni.DirEntryType_File || e.GetSize() != 10 {
+				t.Fatalf("ReadDirectory b.sfc: %v", e)
+			}
+		case "sub":
+			seen++
+			if e.Type != sni.DirEntryType_Directory || e.GetFatAttributes()&0x10 == 0 {
+				t.Fatalf("ReadDirectory sub: %v", e)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("ReadDirectory %s: %v", dir, ls.Entries)
 	}
 	crc, err = fs.FileCRC32(ctx, &sni.FileCRC32Request{Uri: uri, Files: []*sni.FileCRC32File{
 		{Path: dir + "/b.sfc", Offset: 5, Length: 10}, {Path: dir + "/b.sfc", Offset: 11}, {Path: dir + "/nope"}}})
